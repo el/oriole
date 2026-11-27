@@ -185,3 +185,8 @@ MIT ([LICENSE](LICENSE)). The third-party parts above keep their own licenses.
 Oriole is an independent project, not affiliated with Google, Apple, Espressif or Waveshare. Wear OS, Pixel Watch
 and Gemini are trademarks of Google LLC; iPhone is a trademark of Apple Inc.; ESP32 is a trademark of Espressif
 Systems.
+
+## Origins
+
+Oriole started from [HaloWatch](https://github.com/PopaSpinka/HaloWatch) by PopaSpinka, which provided its UI library
+and first version.

@@ -4,11 +4,25 @@ Oriole is a smartwatch firmware for the round **Waveshare ESP32-S3-Touch-AMOLED-
 assistant, ten watch faces, iPhone notifications and music control over Bluetooth, and a set of everyday apps. The
 interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI library written for this board.
 
-| Analog | Modular | Concentric | Accent |
-| :---: | :---: | :---: | :---: |
-| ![](docs/screenshots/face_analog.png) | ![](docs/screenshots/face_modular.png) | ![](docs/screenshots/face_concentric.png) | ![](docs/screenshots/face_accent.png) |
-| **Quick settings** | **Apps** | **Noise** | **Settings** |
-| ![](docs/screenshots/quick_settings.png) | ![](docs/screenshots/menu.png) | ![](docs/screenshots/noise.png) | ![](docs/screenshots/settings.png) |
+**Website:** [el.github.io/oriole](https://el.github.io/oriole/) · **Install from the browser:** [web controller](https://el.github.io/oriole/controller/)
+
+### Ten watch faces
+
+| Classic | Simple | Time only | Analog | Stacked |
+| :---: | :---: | :---: | :---: | :---: |
+| ![](docs/screenshots/face_classic.png) | ![](docs/screenshots/face_simple.png) | ![](docs/screenshots/face_time.png) | ![](docs/screenshots/face_analog.png) | ![](docs/screenshots/face_stacked.png) |
+| **Arcs** | **Concentric** | **Accent** | **Modular** | **Utility** |
+| ![](docs/screenshots/face_arcs.png) | ![](docs/screenshots/face_concentric.png) | ![](docs/screenshots/face_accent.png) | ![](docs/screenshots/face_modular.png) | ![](docs/screenshots/face_utility.png) |
+
+### Around the face and in the apps
+
+| Face picker | Quick settings | Tiles | Apps | Gemini |
+| :---: | :---: | :---: | :---: | :---: |
+| ![](docs/screenshots/picker.png) | ![](docs/screenshots/quick_settings.png) | ![](docs/screenshots/tile_timer.png) | ![](docs/screenshots/menu.png) | ![](docs/screenshots/gemini.png) |
+| **Timer** | **Stopwatch** | **Level** | **Noise** | **Camera** |
+| ![](docs/screenshots/timer.png) | ![](docs/screenshots/stopwatch.png) | ![](docs/screenshots/level.png) | ![](docs/screenshots/noise.png) | ![](docs/screenshots/camera.png) |
+| **Games** | **Settings** | **Display** | | |
+| ![](docs/screenshots/games.png) | ![](docs/screenshots/settings.png) | ![](docs/screenshots/display.png) | | |
 
 ## Features
 

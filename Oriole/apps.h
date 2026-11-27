@@ -470,8 +470,7 @@ static void nt_snapshot() {  // the apps: a card each, in the order of their new
     return;
   }
   CardRow &x = nt_rows[ntx_n];  // the last card: Clear all
-  strlcpy(ntx.t[ntx_n], "Clear all", 64);
-  strlcpy(ntx.s[ntx_n], bt_peer == BT_PEER_IOS ? "here and on the phone" : "on this device", 64);
+  strlcpy(ntx.t[ntx_n], "Clear all", 64), strlcpy(ntx.s[ntx_n], "here and on the phone", 64);
   x.icon = "", x.color = NT_CLEAR_C;
   nt_list.n = ntx_n + 1;
 }
@@ -506,8 +505,7 @@ static void na_snapshot() {  // the open app's notifications (from the same copy
     na_list.n = 1;
     return;
   }
-  strlcpy(ntx.at[nta_n], "Clear", 64);
-  strlcpy(ntx.as[nta_n], bt_peer == BT_PEER_IOS ? "here and on the phone" : "on this device", 64);
+  strlcpy(ntx.at[nta_n], "Clear", 64), strlcpy(ntx.as[nta_n], "here and on the phone", 64);
   na_rows[nta_n].icon = "", na_rows[nta_n].color = NT_CLEAR_C;
   na_list.n = nta_n + 1;
 }
@@ -897,7 +895,7 @@ static const OrioleScreen CALENDAR_SCREEN = {[] { ca_fill(), cl_enter(ca_list); 
                                            [](const OrioleView &v) { cl_layout(ca_list, v); }, [] { cl_draw(ca_list); },
                                            false, ORIOLE_HOME_BOTH};
 
-// ---------- Camera: the phone's shutter over Bluetooth (HID Vol+ or Chronos), now or in 3 s ----------
+// ---------- Camera: the phone's Camera app shutter over Bluetooth (ancs.h: HID Volume Up), now or in 3 s ----------
 static OrioleItem cm_ring, cm_disc, cm_head, cm_hint, cm_count;
 static Button cm_timer = {CX, 400, 190, 60, false};
 static Press cm_p;
@@ -910,19 +908,19 @@ static void camera_update(float dt) {
   const OrioleFinger &f = oriole_finger;
   if (f.pressed) cm_armed = !f.owner && hypotf(f.x0 - CX, f.y0 - 220) < 96;
   if (f.dragging) cm_armed = false;
-  if (f.tap && cm_armed) cm_fire_at = 0, camera_shutter();
+  if (f.tap && cm_armed) cm_fire_at = 0, hid_press(1);
   press_update(cm_p, cm_armed && f.down, dt);
   if (!f.down) cm_armed = false;
-  if (btn_update(cm_timer, dt, camera_ready() && !cm_fire_at)) cm_fire_at = millis() + 3000;
-  if (cm_fire_at && (int32_t)(millis() - cm_fire_at) >= 0) cm_fire_at = 0, camera_shutter();
+  if (btn_update(cm_timer, dt, hid_ready && !cm_fire_at)) cm_fire_at = millis() + 3000;
+  if (cm_fire_at && (int32_t)(millis() - cm_fire_at) >= 0) cm_fire_at = 0, hid_press(1);
 }
 
 static void camera_layout(const OrioleView &v) {
-  const bool ok = camera_ready();
+  const bool ok = hid_ready;
   const float p = oriole_clamp01(cm_p.s.x);
   text_mid(cm_head, t_title, "Camera", ap_mid_head, CX, 66, 1, TEXT, 1, &oriole_black);
   const char *hint = ok ? "Open Camera on your phone" : bt_state == BT_PAUSED ? "Bluetooth paused (Wi-Fi is on)"
-                   : bt_state == BT_READY ? "Open Camera in Chronos or pair" : "Connect your phone first";
+                   : bt_state == BT_READY ? "Pair in phone Bluetooth for shutter" : "Connect your phone first";
   text_mid(cm_hint, t20, hint, ap_mid_t20, CX, 112, 1, DIM, 1, &oriole_black);
   cm_ring.kind = HI_RING, cm_ring.x = CX, cm_ring.y = 220, cm_ring.r = 86, cm_ring.w = 8, cm_ring.v = 1, cm_ring.scale = 1;
   cm_ring.color = cm_ring.color2 = ok ? 0xE8EAED : 0x5F6368, cm_ring.alpha = 1, cm_ring.on_black = true;

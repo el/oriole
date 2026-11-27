@@ -25,7 +25,7 @@ struct Cfg {
   char cities[160], tz[64];
   bool fahrenheit, clock24;
   int face_style, face_color;
-  bool bt_on;
+  bool bt_on, bt_gb;
   int night;
   char cal_url[300];                     // calendar.h
   char ha_url[96], ha_token[256], ha_items[300];  // home.h
@@ -85,7 +85,8 @@ static const CfgField CFG_FIELDS[] = {
     {"clock24", CF_BOOL, &cfg.clock24, 0, 0, false, "0"},
     {"face_style", CF_INT, &cfg.face_style, 0, 9, false, "0"},  // face.h: FACE_STYLE
     {"face_color", CF_INT, &cfg.face_color, 0, 4, false, "0"},  // face.h: FACE_COLOR
-    {"bt_on", CF_BOOL, &cfg.bt_on, 0, 0, false, "1"},            // ancs.h: iPhone notifications
+    {"bt_on", CF_BOOL, &cfg.bt_on, 0, 0, false, "1"},            // ancs.h: phone link over BLE
+    {"bt_gb", CF_BOOL, &cfg.bt_gb, 0, 0, false, "0"},            // ancs.h: advertise as "Bangle.js Oriole" for Gadgetbridge
     {"night", CF_INT, &cfg.night, 0, 3, false, "0"},
     {"cal_url", CF_STR, cfg.cal_url, sizeof(cfg.cal_url), 0, true, ""},     // calendar.h: a private iCal link
     {"ha_url", CF_STR, cfg.ha_url, sizeof(cfg.ha_url), 0, false, ""},       // home.h: Home Assistant

@@ -41,11 +41,11 @@ or pick it up.
 - **Swipe down from the top edge:** your notifications.
 - **Swipe up:** all apps.
 
-**Phone, over Bluetooth.** Works with both iPhone and Android (on Android, the free [Chronos](https://play.google.com/store/apps/details?id=com.fbiego.chronos) app from Google Play is required for notifications, music info, time and battery; on iPhone no app is needed):
-- **Notifications:** grouped by app, with a banner and a chime. On iPhone, clearing them on the device clears them on the phone too.
-- **Music:** what's playing, with play/pause, skip and volume.
-- **Time and battery:** your phone sets the device's clock and time zone, and its battery level appears on the device.
-- **Camera shutter:** the device can take a photo with your phone's camera.
+**Phone, over Bluetooth.** Works with both iPhone and Android (on iPhone no app is needed; on Android, use [Gadgetbridge](https://gadgetbridge.org/) from F-Droid or **Bangle.js Gadgetbridge** from Google Play and switch **Bluetooth name** to **Bangle.js Oriole** in Settings → Bluetooth):
+- **Notifications:** grouped by app, with a banner and a chime. Clearing them on the device clears them on your phone too.
+- **Music:** what's playing, with play/pause, skip, progress and volume.
+- **Time and battery:** your phone sets the device's clock and time zone, and (on iPhone) its battery level appears on the device.
+- **Camera shutter:** triggers your phone's Camera app shutter over Bluetooth HID (pair in your phone's Bluetooth settings).
 
 **Apps.**
 
@@ -97,7 +97,7 @@ also has a live, clickable view of the screen and the device's log.
 6. **Weather:** enter up to four places, such as "Paris" or "48.85, 2.35", and save.
 7. **Phone:**
    - **iPhone:** open Settings → Bluetooth, tap **Oriole** and allow notifications (no app needed).
-   - **Android:** install [Chronos](https://play.google.com/store/apps/details?id=com.fbiego.chronos) from Google Play, connect to **Oriole**, and grant notification access.
+   - **Android:** in Oriole's **Settings → Bluetooth**, set **Bluetooth name** to **Bangle.js Oriole**, then connect in [Gadgetbridge](https://gadgetbridge.org/) (F-Droid or **Bangle.js Gadgetbridge** on Google Play) and allow notification access. Pair in Android's Bluetooth settings as well to use the Camera app shutter.
 8. Optionally, add a calendar's private iCal link and your Home Assistant address, token and entities.
 
 Wi-Fi and Bluetooth share memory. Wi-Fi turns on only for Gemini, the weather, the calendar and Home Assistant, and
@@ -208,7 +208,7 @@ and Wear OS design guidelines. No firmware or app was decompiled.
 | ES8311 and ES7210 register sequences, board pins and display start-up | Espressif and Waveshare examples | Apache 2.0 |
 | Weather and geocoding | [Open-Meteo](https://open-meteo.com) | data CC BY 4.0 |
 | The assistant | [Gemini API](https://ai.google.dev), with your own key | Gemini API terms |
-| Phone notifications, music and time | Apple ANCS & AMS, [Chronos](https://github.com/fbiego/chronos-esp32) protocol (Android), Bluetooth CTS, BAS and HID | MIT (Chronos) |
+| Phone notifications, music and time | Apple ANCS & AMS, [Gadgetbridge](https://gadgetbridge.org/) / Bangle.js protocol (Android), Bluetooth CTS, BAS and HID | — |
 
 ## License
 

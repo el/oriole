@@ -272,7 +272,7 @@ static const CardRow AS_ROWS[] = {
 static CardList &asst_list = cl_new("Gemini", AS_ROWS, sizeof(AS_ROWS) / sizeof(AS_ROWS[0]));
 CL_SCREEN(ASSISTANT_SET_SCREEN, asst_list);
 
-// ---------- Bluetooth: phone notifications & media (ancs.h: iOS ANCS + Android Chronos) ----------
+// ---------- Bluetooth: phone notifications & media (ancs.h: iOS ANCS + Android Gadgetbridge) ----------
 static const CardRow BT_ROWS[] = {
     {"Status", nullptr, SE_VALUE,
      [] {
@@ -291,12 +291,14 @@ static const CardRow BT_ROWS[] = {
      [] {}},
     {"Bluetooth", nullptr, SE_VALUE, [] { return cfg.bt_on ? "On (sleeps less)" : "Off"; },
      [] { cfg_ui_set("bt_on", !cfg.bt_on); }},
+    {"Bluetooth name", nullptr, SE_VALUE, [] { return cfg.bt_gb ? "Bangle.js Oriole" : "Oriole"; },
+     [] { cfg_ui_set("bt_gb", !cfg.bt_gb); }},
     {"Forget phone", nullptr, 0xF2B8B5, [] { return dv_sub(DV_FORGET, "then forget Oriole on the phone", "Tap again to forget"); },
      [] { dv_tap(DV_FORGET); }},
 };
 static CardList &bt_list = cl_new("Bluetooth", BT_ROWS, sizeof(BT_ROWS) / sizeof(BT_ROWS[0]));
 CL_SCREEN(BT_SCREEN, bt_list);
-static const char BT_HOW[] = "Pair in Bluetooth, or Chronos on Android";
+static const char BT_HOW[] = "Pair in Bluetooth, or Gadgetbridge";
 
 // ---------- Settings ----------
 static const CardRow SE_ROWS[] = {

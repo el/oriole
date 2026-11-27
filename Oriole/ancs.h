@@ -1,10 +1,8 @@
 // ancs.h — Phone link over Bluetooth LE:
 //   - iPhone: native Apple ANCS (notifications + remote clear), AMS (media), CTS (time + zone), BAS (battery), no app.
-//   - Android: Chronos companion app over Nordic UART Service (notifications, media, time, battery, camera).
-//   - Both: BLE HID Consumer Control (Camera shutter via Volume Up, plus fallback media remote keys).
-//
-// The device advertises as "Oriole" with ANCS solicitation + HID in the adv packet and the Chronos NUS UUID in the scan
-// response. Pair once in iPhone Settings -> Bluetooth, or connect from the Chronos app on Android.
+//   - Android: Gadgetbridge (Bangle.js protocol over Nordic UART Service: notifications + remote clear, media metadata &
+//     controls, volume, time + timezone). Toggle Settings -> Bluetooth -> Bluetooth name ("Bangle.js Oriole") for auto-discovery.
+//   - Both: BLE HID Consumer Control (Camera app shutter via Volume Up, plus fallback media remote keys).
 //
 // NimBLE runs in its own task (core 0); everything it touches here is copied under nt_mux / md_mux.
 // Memory: Bluetooth takes 72 KB of internal RAM and Wi-Fi about as much — together they do not fit. So they take turns
@@ -46,17 +44,17 @@ static Notif &nt_banner = psram_new<Notif>();  // that notification (under nt_mu
 
 enum : uint8_t { BT_OFF, BT_ADV, BT_CONN, BT_SECURE, BT_READY, BT_NO_ANCS, BT_PAUSED };
 static const char *const BT_NAME[] = {"off", "advertising", "connected", "encrypted", "ready", "no ANCS", "paused"};
-enum : uint8_t { BT_PEER_NONE, BT_PEER_IOS, BT_PEER_CHRONOS };
+enum : uint8_t { BT_PEER_NONE, BT_PEER_IOS, BT_PEER_GB };
 static volatile uint8_t bt_peer = BT_PEER_NONE;
 static char bt_down[16];          // when Bluetooth last stopped, as ANCS dates are ("20261126T213245", local time)
-static volatile bool bt_forget_req;
+static volatile bool bt_forget_req, bt_restart_req;
 static volatile uint8_t bt_state = BT_OFF;
 static volatile bool bt_inited;
 static bool bt_held;
 static uint16_t bt_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t bt_addr_type;
-static volatile bool cs_sub;      // Chronos NUS TX subscribed (Android companion)
-static volatile uint32_t bt_sec_at;  // delayed security_initiate: gives Chronos time to subscribe without forcing pairing
+static volatile bool gb_sub;         // Gadgetbridge NUS TX subscribed (Android companion)
+static volatile uint32_t bt_sec_at;  // delayed security_initiate: gives Gadgetbridge time to subscribe without forcing pairing
 
 static const ble_uuid128_t ANCS_SVC =
     BLE_UUID128_INIT(0xD0, 0x00, 0x2D, 0x12, 0x1E, 0x4B, 0x0F, 0xA4, 0x99, 0x4E, 0xCE, 0xB5, 0x31, 0xF4, 0x05, 0x79);
@@ -178,9 +176,9 @@ static uint32_t an_dq[AN_DQ];
 static volatile int an_dh, an_dt;
 static portMUX_TYPE an_mux = portMUX_INITIALIZER_UNLOCKED;  // an_next runs in NimBLE's task and in loop() (bt_poll)
 
-static void nt_clear(uint32_t uid, uint8_t cat) {  // the frame task: gone here at once, on iPhone soon (ANCS)
+static void nt_clear(uint32_t uid, uint8_t cat) {  // the frame task: gone here at once, on the phone soon (ANCS or Gadgetbridge)
   nt_remove(uid);
-  if (cat == 1 || bt_peer != BT_PEER_IOS) return;  // an incoming call: Negative would decline it; Chronos clears locally
+  if (cat == 1 || (bt_peer != BT_PEER_IOS && bt_peer != BT_PEER_GB)) return;  // an incoming call: Negative/DISMISS would decline it
   const int nx = (an_dt + 1) % AN_DQ;
   if (nx != an_dh) an_dq[an_dt] = uid, an_dt = nx;
 }
@@ -278,8 +276,8 @@ static int an_svc(uint16_t, const ble_gatt_error *e, const ble_gatt_svc *s, void
     found = true, an_start = s->start_handle, an_end = s->end_handle;
     ble_gattc_disc_all_chrs(bt_conn, s->start_handle, s->end_handle, an_chr, nullptr);
   } else if (e->status == BLE_HS_EDONE && !found) {
-    if (!cs_sub) bt_state = BT_NO_ANCS;
-    LOG("bluetooth: no ANCS (%s)\n", cs_sub ? "Chronos active" : "Android without Chronos, or not paired");
+    if (!gb_sub) bt_state = BT_NO_ANCS;
+    LOG("bluetooth: no ANCS (%s)\n", gb_sub ? "Gadgetbridge active" : "Android without Gadgetbridge, or not paired");
   }
   if (e->status) found = false;
   return 0;
@@ -398,13 +396,13 @@ static void am_lost() {  // disconnected or stopped: nothing is known to play
   portEXIT_CRITICAL(&md_mux);
 }
 
-static bool cs_media_cmd(uint8_t c);
+static bool gb_media_cmd(uint8_t c);
 static bool hid_press(uint8_t mask = 1);
 
 static bool ams_cmd(uint8_t c) {  // the Music screen's buttons (any task: NimBLE locks itself)
   if (!bt_inited || bt_conn == BLE_HS_CONN_HANDLE_NONE) return false;
   if (bt_peer == BT_PEER_IOS && am_rc) return ble_gattc_write_flat(bt_conn, am_rc, &c, 1, nullptr, nullptr) == 0;
-  if (cs_sub) return cs_media_cmd(c);
+  if (gb_sub) return gb_media_cmd(c);
   static const uint8_t HID_M[7] = {4, 4, 4, 8, 16, 1, 2};  // play, pause, toggle, next, prev, vol+, vol-
   return c < 7 ? hid_press(HID_M[c]) : false;
 }
@@ -480,7 +478,7 @@ static void cts_begin() {
   ble_gattc_disc_svc_by_uuid(bt_conn, &CTS.u, ct_svc, nullptr);  // then the battery (ct_got_time)
 }
 
-// ---------- The phone's battery (BAS 0x180F on iOS; Chronos 0x91 on Android) ----------
+// ---------- The phone's battery (BAS 0x180F on iOS) ----------
 static uint16_t bas_level;
 static volatile int phone_batt = -1;  // %, −1 — not known (shown: Settings -> Bluetooth, Quick settings, faces)
 static uint32_t bas_at;
@@ -513,7 +511,7 @@ static void bas_begin() {
 
 // ---------- Camera & media remote: BLE HID Consumer Control (0x1812) ----------
 // 1-byte input report: bit 0 Vol+ (Camera shutter), bit 1 Vol-, bit 2 Play/Pause, bit 3 Next, bit 4 Previous.
-// Works natively on iPhone and Android (even without the Chronos app).
+// Works natively on iPhone and Android (when paired in phone Bluetooth settings).
 static const uint8_t HID_MAP[] = {0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
                                   0x95, 0x05, 0x09, 0xE9, 0x09, 0xEA, 0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6, 0x81, 0x02,
                                   0x95, 0x03, 0x81, 0x03, 0xC0};
@@ -543,204 +541,227 @@ static int hid_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *arg)
   return BLE_ATT_ERR_UNLIKELY;
 }
 
-// ---------- Chronos companion protocol over Nordic UART Service (Android: Chronos app on Google Play) ----------
+// ---------- Gadgetbridge (Bangle.js protocol over Nordic UART Service, Android) ----------
 // Service 6e400001-b5a3-f393-e0a9-e50e24dcca9e, RX 6e400002 (write), TX 6e400003 (notify).
-// Packets start with [0xAB, lenHi, lenLo, 0xFF|0xFE, cmd, ...]; longer payloads arrive in 20-byte chunks [seq, 19 B].
-static const ble_uuid128_t CS_SVC =
+// Incoming lines: setTime(<utc>);E.setTimeZone(<hours>); and GB({...}) JSON messages.
+// Outgoing lines: \r\n{"t":...}\r\n (status, ver, music controls, notify DISMISS).
+static const ble_uuid128_t NUS_SVC =
     BLE_UUID128_INIT(0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x01, 0x00, 0x40, 0x6E);
-static const ble_uuid128_t CS_RX =
+static const ble_uuid128_t NUS_RX =
     BLE_UUID128_INIT(0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x02, 0x00, 0x40, 0x6E);
-static const ble_uuid128_t CS_TX =
+static const ble_uuid128_t NUS_TX =
     BLE_UUID128_INIT(0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x03, 0x00, 0x40, 0x6E);
-static uint16_t cs_tx_h;
-static volatile bool cs_cam_ready, cs_send_esp;
-static volatile uint32_t cs_info_at, cs_bat_at;
-static uint32_t cs_uid, cs_call_uid;
-struct CsRx {
-  uint8_t data[512];
+static uint16_t gb_tx_h;
+static volatile uint32_t gb_info_at, gb_bat_at;
+struct GbRx {
+  char line[1024];
   int len;
-  char text[NT_MSG], title[NT_TITLE], msg[NT_MSG];
+  char t[24], src[24], title[NT_TITLE], body[NT_MSG], tmp[NT_MSG];
 };
-static CsRx &cs_rx = psram_new<CsRx>();
+static GbRx &gb_rx = psram_new<GbRx>();
 
-static const char *cs_app_name(uint8_t id) {
-  switch (id) {
-    case 0x01: return "Phone";
-    case 0x03: return "Messages";
-    case 0x04: return "Mail";
-    case 0x07: return "QQ";
-    case 0x08: return "Skype";
-    case 0x09: return "WeChat";
-    case 0x0A: return "WhatsApp";
-    case 0x0B: return "Gmail";
-    case 0x0E: return "Line";
-    case 0x0F: return "X";
-    case 0x10: return "Facebook";
-    case 0x11: return "Messenger";
-    case 0x12: return "Instagram";
-    case 0x13: return "Weibo";
-    case 0x14: return "KakaoTalk";
-    case 0x16: return "Viber";
-    case 0x17: return "VK";
-    case 0x18: return "Telegram";
-    case 0x1B: return "DingTalk";
-    case 0x20: return "WhatsApp";
-    case 0xC0: return "Chronos";
-    default: return "Message";
+// Locate a top-level JSON key ("key":) skipping string literals so keys inside message bodies never match
+static const char *gb_find(const char *j, const char *key) {
+  const size_t kl = strlen(key);
+  int depth = 0;
+  for (const char *p = j; *p; p++) {
+    if (*p == '{' || *p == '[') { depth++; continue; }
+    if (*p == '}' || *p == ']') { if (depth > 0) depth--; continue; }
+    if (*p != '"') continue;
+    const char *s = ++p;
+    while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
+    if (depth == 1 && (size_t)(p - s) == kl && !memcmp(s, key, kl)) {
+      const char *q = *p ? p + 1 : p;
+      while (*q == ' ' || *q == '\t') q++;
+      if (*q == ':') {
+        q++;
+        while (*q == ' ' || *q == '\t') q++;
+        return q;
+      }
+    }
+    if (!*p) break;
   }
+  return nullptr;
 }
 
-static bool cs_send(const uint8_t *d, size_t n) {  // notify on CS_TX; chunks >20 B match ChronosESP32
-  if (!cs_sub || bt_conn == BLE_HS_CONN_HANDLE_NONE || !cs_tx_h) return false;
-  if (n <= 20) return ble_gatts_notify_custom(bt_conn, cs_tx_h, ble_hs_mbuf_from_flat(d, n)) == 0;
-  if (ble_gatts_notify_custom(bt_conn, cs_tx_h, ble_hs_mbuf_from_flat(d, 20)) != 0) return false;
-  delay(20);
-  uint8_t seq = 0, ch[20];
-  for (size_t off = 20; off < n; off += 19) {
-    const size_t k = min<size_t>(19, n - off);
-    ch[0] = seq++;
-    memcpy(ch + 1, d + off, k);
-    if (ble_gatts_notify_custom(bt_conn, cs_tx_h, ble_hs_mbuf_from_flat(ch, k + 1)) != 0) return false;
-    delay(20);
+static bool gb_str(const char *j, const char *key, char *out, size_t cap) {
+  out[0] = 0;
+  const char *p = gb_find(j, key);
+  if (!p || *p != '"') return false;
+  p++;
+  size_t w = 0;
+  while (*p && *p != '"') {
+    if (*p == '\\' && p[1]) {
+      p++;
+      if (*p == 'n') { if (w + 1 < cap) out[w++] = '\n'; }
+      else if (*p == 'r') { /* skip CR */ }
+      else if (*p == 't') { if (w + 1 < cap) out[w++] = ' '; }
+      else if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+        char hx[5] = {p[1], p[2], p[3], p[4], 0};
+        const uint32_t cp = (uint32_t)strtoul(hx, nullptr, 16);
+        p += 4;
+        if (cp < 0x80) { if (w + 1 < cap) out[w++] = (char)cp; }
+        else if (cp < 0x800) { if (w + 2 < cap) out[w++] = (char)(0xC0 | (cp >> 6)), out[w++] = (char)(0x80 | (cp & 0x3F)); }
+        else { if (w + 3 < cap) out[w++] = (char)(0xE0 | (cp >> 12)), out[w++] = (char)(0x80 | ((cp >> 6) & 0x3F)), out[w++] = (char)(0x80 | (cp & 0x3F)); }
+      } else { if (w + 1 < cap) out[w++] = *p; }
+    } else {
+      if (w + 1 < cap) out[w++] = *p;
+    }
+    p++;
+  }
+  out[w] = 0;
+  return true;
+}
+
+static bool gb_num(const char *j, const char *key, double *out) {
+  const char *p = gb_find(j, key);
+  if (!p || (*p != '-' && (*p < '0' || *p > '9'))) return false;
+  *out = strtod(p, nullptr);
+  return true;
+}
+
+static bool gb_send_raw(const char *s, size_t n) {
+  if (!gb_sub || bt_conn == BLE_HS_CONN_HANDLE_NONE || !gb_tx_h) return false;
+  for (size_t off = 0; off < n; off += 20) {
+    const size_t k = min<size_t>(20, n - off);
+    if (ble_gatts_notify_custom(bt_conn, gb_tx_h, ble_hs_mbuf_from_flat(s + off, k)) != 0) return false;
+    if (off + k < n) delay(15);
   }
   return true;
 }
 
-static bool cs_media_cmd(uint8_t c) {
-  static const uint8_t HI[7] = {0x9D, 0x9D, 0x99, 0x9D, 0x9D, 0x99, 0x99};
-  static const uint8_t LO[7] = {0x00, 0x01, 0x00, 0x03, 0x02, 0xA1, 0xA2};
+static bool gb_send_json(const char *json) {
+  char buf[192];
+  const int n = snprintf(buf, sizeof(buf), "\r\n%s\r\n", json);
+  return n > 0 && gb_send_raw(buf, min<size_t>(n, sizeof(buf) - 1));
+}
+
+static bool gb_media_cmd(uint8_t c) {
+  static const char *const CMD[7] = {"play", "pause", nullptr, "next", "previous", "volumeup", "volumedown"};
   if (c >= 7) return false;
-  const uint8_t cmd[] = {0xAB, 0x00, 0x04, 0xFF, HI[c], 0x80, LO[c]};
-  return cs_send(cmd, sizeof(cmd));
+  const char *act = c == AMS_TOGGLE ? (md.state == 1 ? "pause" : "play") : CMD[c];
+  char b[64];
+  snprintf(b, sizeof(b), "{\"t\":\"music\",\"n\":\"%s\"}", act);
+  return gb_send_json(b);
 }
 
-static void cs_send_battery() {
+static void gb_send_battery() {
   const OrioleBattery b = oriole_battery();
-  const uint8_t pct = b.ok && b.percent >= 0 ? (uint8_t)constrain(b.percent, 0, 100) : 100;
-  const uint8_t cmd[] = {0xAB, 0x00, 0x05, 0xFF, 0x91, 0x80, (uint8_t)(b.ok && b.charging ? 1 : 0), pct};
-  cs_send(cmd, sizeof(cmd));
-  cs_bat_at = millis();
+  const int pct = b.ok && b.percent >= 0 ? constrain(b.percent, 0, 100) : 100;
+  char s[64];
+  snprintf(s, sizeof(s), "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}", pct, b.ok && b.charging ? 1 : 0);
+  gb_send_json(s);
+  gb_bat_at = millis();
 }
 
-static void cs_handshake() {  // sent ~2 s after Chronos subscribes: device info (466x466 AMOLED = 0x82), battery, phone battery
-  static const uint8_t info[] = {0xAB, 0x00, 0x11, 0xFF, 0x92, 0xC0, 1, 91, 0x00, 0xFB,
-                                 0x1E, 0x40, 0xC0, 0x0E, 0x32, 0x28, 0x00, 0xE2, 0x82, 0x80};
-  static const uint8_t pbat[] = {0xAB, 0x00, 0x04, 0xFE, 0x91, 0x80, 0x01};
-  static const uint8_t sync[] = {0xAB, 0x00, 0x03, 0xFE, 0x23, 0x80};
-  cs_send(info, sizeof(info)), delay(30);
-  cs_send_battery(), delay(30);
-  cs_send(pbat, sizeof(pbat)), delay(30);
-  cs_send(sync, sizeof(sync));
-  LOG("bluetooth: Chronos ready\n");
+static void gb_handshake() {
+  gb_send_battery();
+  delay(30);
+  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.1.0\",\"hw\":2}");
+  LOG("bluetooth: Gadgetbridge ready\n");
 }
 
-static void cs_dispatch() {
-  const uint8_t *d = cs_rx.data;
-  const int len = cs_rx.len;
-  if (len < 6 || d[0] != 0xAB) return;
-  LOG("chronos: cmd 0x%02x (0x%02x, %d B)\n", d[4], d[3], len);
-  switch (d[4]) {
-    case 0x72: {  // notification or incoming call
-      if (len < 8) break;
-      const uint8_t icon = d[6], st = d[7];
-      const int n = min(len - 8, (int)sizeof(cs_rx.text) - 1);
-      memcpy(cs_rx.text, d + 8, n), cs_rx.text[n] = 0;
-      if (icon == 0x01) {  // incoming call
-        cs_call_uid = ++cs_uid;
-        nt_push(cs_call_uid, 1, "Phone", cs_rx.text[0] ? cs_rx.text : "Incoming call", "Incoming call", false);
-        break;
-      }
-      if (icon == 0x02) {  // call ended
-        if (cs_call_uid) nt_remove(cs_call_uid), cs_call_uid = 0;
-        break;
-      }
-      if (st == 0x02) {
-        const char *app = cs_app_name(icon);
-        const char *colon = strchr(cs_rx.text, ':'), *nl = strchr(cs_rx.text, '\n');
-        if (colon && colon - cs_rx.text < 30 && (!nl || nl > colon)) {
-          const size_t tl = min<size_t>((size_t)(colon - cs_rx.text), NT_TITLE - 1);
-          memcpy(cs_rx.title, cs_rx.text, tl), cs_rx.title[tl] = 0;
-          const char *m = colon + 1;
-          while (*m == ' ') m++;
-          strlcpy(cs_rx.msg, m, NT_MSG);
-        } else {
-          strlcpy(cs_rx.title, app, NT_TITLE), strlcpy(cs_rx.msg, cs_rx.text, NT_MSG);
-        }
-        const uint8_t cat = icon == 0x04 || icon == 0x0B ? 6 : 4;
-        nt_push(++cs_uid, cat, app, cs_rx.title, cs_rx.msg, false);
-      }
-      break;
+static void gb_handle_json(const char *j) {
+  if (!gb_str(j, "t", gb_rx.t, sizeof(gb_rx.t))) return;
+  const char *t = gb_rx.t;
+  LOG("gadgetbridge: %s\n", t);
+  if (!strcmp(t, "notify") || !strcmp(t, "notify~")) {
+    double id = 0;
+    if (!gb_num(j, "id", &id)) id = millis();
+    if (!gb_str(j, "src", gb_rx.src, sizeof(gb_rx.src)) || !gb_rx.src[0]) strlcpy(gb_rx.src, "Phone", sizeof(gb_rx.src));
+    if (!gb_str(j, "title", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0]) {
+      if (!gb_str(j, "sender", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0])
+        strlcpy(gb_rx.title, gb_rx.src, sizeof(gb_rx.title));
     }
-    case 0x79:  // camera remote ready state
-      if (len >= 7) cs_cam_ready = d[6] == 1;
-      break;
-    case 0x91:  // phone battery (0xFE)
-      if (d[3] == 0xFE && len >= 8 && d[7] <= 100) {
-        phone_batt = d[7];
-        LOG("bluetooth: phone battery %d%% (Chronos)\n", phone_batt);
-      }
-      break;
-    case 0x93: {  // local date & time from Chronos: [7..8]=year, [9]=mon, [10]=day, [11]=h, [12]=m, [13]=s
-      if (len < 14) break;
-      const int y = (d[7] << 8) | d[8], mon = d[9], day = d[10], hr = d[11], mn = d[12], sc = d[13];
-      if (y < 2020 || mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || mn > 59 || sc > 59) break;
-      const int64_t local = ct_days(y, mon, day) * 86400 + hr * 3600 + mn * 60 + sc;
-      if (oriole_clock_valid()) {  // derive the phone's UTC offset from the known UTC clock (rounded to 15 min)
-        const int64_t diff = local - (int64_t)time(nullptr);
-        const int32_t off = (int32_t)((diff + (diff >= 0 ? 450 : -450)) / 900) * 900;
-        if (off >= -12 * 3600 && off <= 14 * 3600) {
-          net_set_auto_offset(off, true);
-          net_time_set((time_t)(local - off), "Chronos");
-          LOG("bluetooth: time from Chronos, UTC%+.2g h\n", off / 3600.0f);
-          break;
-        }
-      }
-      struct tm tm = {};
-      tm.tm_year = y - 1900, tm.tm_mon = mon - 1, tm.tm_mday = day, tm.tm_hour = hr, tm.tm_min = mn, tm.tm_sec = sc;
-      tm.tm_isdst = -1;
-      const time_t t = mktime(&tm);
-      if (t > 1577836800) net_time_set(t, "Chronos"), LOG("bluetooth: time from Chronos\n");
-      break;
+    if (!gb_str(j, "body", gb_rx.body, sizeof(gb_rx.body)) || !gb_rx.body[0])
+      gb_str(j, "subject", gb_rx.body, sizeof(gb_rx.body));
+    const uint8_t cat = (!strcasecmp(gb_rx.src, "Gmail") || !strcasecmp(gb_rx.src, "Mail")) ? 6 : 4;
+    nt_push((uint32_t)id, cat, gb_rx.src, gb_rx.title, gb_rx.body, !strcmp(t, "notify~"));
+  } else if (!strcmp(t, "notify-")) {
+    double id = 0;
+    if (gb_num(j, "id", &id)) nt_remove((uint32_t)id);
+  } else if (!strcmp(t, "call")) {
+    gb_str(j, "cmd", gb_rx.tmp, sizeof(gb_rx.tmp));
+    if (!strcmp(gb_rx.tmp, "incoming")) {
+      if (!gb_str(j, "name", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0])
+        if (!gb_str(j, "number", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0])
+          strlcpy(gb_rx.title, "Incoming call", sizeof(gb_rx.title));
+      gb_str(j, "number", gb_rx.body, sizeof(gb_rx.body));
+      nt_push(0xCA11, 1, "Phone", gb_rx.title, gb_rx.body[0] ? gb_rx.body : "Incoming call", false);
+    } else {
+      nt_remove(0xCA11);
     }
-    case 0x9D: {  // music metadata (0xFE): 0x80 state+app, 0x81 title, 0x82 artist
-      if (d[3] != 0xFE || len < 7) break;
-      auto copy_z = [&](int off, char *out, size_t cap) {
-        size_t i = 0;
-        while (off + (int)i < len && d[off + i] && i + 1 < cap) out[i] = (char)d[off + i], i++;
-        out[i] = 0;
-      };
+  } else if (!strcmp(t, "musicinfo")) {
+    char tr[96], ar[64], al[64];
+    const bool has_tr = gb_str(j, "track", tr, sizeof(tr));
+    const bool has_ar = gb_str(j, "artist", ar, sizeof(ar));
+    const bool has_al = gb_str(j, "album", al, sizeof(al));
+    double dur = -1;
+    const bool has_d = gb_num(j, "dur", &dur);
+    portENTER_CRITICAL(&md_mux);
+    md.valid = true;
+    if (!md.player[0]) strlcpy(md.player, "Music", sizeof(md.player));
+    if (has_tr) strlcpy(md.title, tr, sizeof(md.title));
+    if (has_ar) strlcpy(md.artist, ar, sizeof(md.artist));
+    if (has_al) strlcpy(md.album, al, sizeof(md.album));
+    if (has_d) md.duration = (float)fmax(0.0, dur);
+    md_ver++;
+    portEXIT_CRITICAL(&md_mux);
+  } else if (!strcmp(t, "musicstate")) {
+    gb_str(j, "state", gb_rx.tmp, sizeof(gb_rx.tmp));
+    double pos = -1;
+    const bool has_p = gb_num(j, "position", &pos);
+    portENTER_CRITICAL(&md_mux);
+    md.valid = true;
+    md.state = !strcmp(gb_rx.tmp, "play") ? 1 : 0;
+    md.rate = md.state == 1 ? 1.0f : 0.0f;
+    if (has_p) md.elapsed = (float)fmax(0.0, pos);
+    md.at_ms = millis();
+    md_ver++;
+    portEXIT_CRITICAL(&md_mux);
+  } else if (!strcmp(t, "audio")) {
+    double v = -1;
+    if (gb_num(j, "v", &v) && v >= 0 && v <= 100) {
       portENTER_CRITICAL(&md_mux);
-      md.valid = true, md.duration = 0, md.volume = -1;
-      if (d[5] == 0x80 && len >= 14) md.state = d[6], copy_z(13, md.player, sizeof(md.player));
-      else if (d[5] == 0x81) copy_z(7, md.title, sizeof(md.title));
-      else if (d[5] == 0x82) copy_z(7, md.artist, sizeof(md.artist));
-      md_ver++;
+      md.valid = true, md.volume = (float)v / 100.0f, md_ver++;
       portEXIT_CRITICAL(&md_mux);
-      break;
     }
-    case 0xCA:
-      if (d[3] == 0xFE) cs_send_esp = true;
-      break;
   }
 }
 
-static int cs_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
+static void gb_line(const char *s) {
+  while (*s && (uint8_t)*s <= 0x20) s++;  // strip \x10 (Ctrl+P), \x03, spaces
+  if (!*s) return;
+  if (const char *tz = strstr(s, "E.setTimeZone(")) {
+    const float h = strtof(tz + 14, nullptr);
+    if (h >= -12.0f && h <= 14.0f) {
+      const int32_t off = (int32_t)lroundf(h * 3600.0f);
+      net_set_auto_offset(off, true);
+      LOG("bluetooth: timezone from Gadgetbridge, UTC%+.2g h\n", off / 3600.0f);
+    }
+  }
+  if (const char *st = strstr(s, "setTime(")) {
+    const double ep = strtod(st + 8, nullptr);
+    if (ep > 1577836800.0) net_time_set((time_t)ep, "Gadgetbridge"), LOG("bluetooth: time from Gadgetbridge\n");
+  }
+  if (const char *gb = strstr(s, "GB(")) {
+    const char *j = strchr(gb + 3, '{');
+    if (j) gb_handle_json(j);
+  }
+}
+
+static int gb_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
   if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
   uint8_t b[256];
   const int n = min<int>(OS_MBUF_PKTLEN(ctxt->om), sizeof(b));
   if (n <= 0) return 0;
   os_mbuf_copydata(ctxt->om, 0, n, b);
-  if (n >= 4 && (b[0] == 0xAB || b[0] == 0xEA) && (b[3] == 0xFE || b[3] == 0xFF)) {
-    cs_rx.len = min((b[1] << 8 | b[2]) + 3, (int)sizeof(cs_rx.data));
-    const int k = min(n, (int)sizeof(cs_rx.data));
-    memcpy(cs_rx.data, b, k);
-    if (cs_rx.len <= k) cs_dispatch(), cs_rx.len = 0;
-  } else if (cs_rx.len > 0 && n >= 2) {
-    const int j = 20 + b[0] * 19;
-    if (j < (int)sizeof(cs_rx.data)) {
-      const int k = min(n - 1, (int)sizeof(cs_rx.data) - j);
-      memcpy(cs_rx.data + j, b + 1, k);
-      if (j + k >= cs_rx.len) cs_dispatch(), cs_rx.len = 0;
+  for (int i = 0; i < n; i++) {
+    const char c = (char)b[i];
+    if (c == '\n' || c == '\r') {
+      if (gb_rx.len > 0) gb_rx.line[gb_rx.len] = 0, gb_line(gb_rx.line), gb_rx.len = 0;
+    } else if (gb_rx.len + 1 < (int)sizeof(gb_rx.line)) {
+      gb_rx.line[gb_rx.len++] = c;
     }
   }
   return 0;
@@ -763,14 +784,14 @@ static ble_gatt_chr_def HID_CHRS[] = {
 static ble_gatt_chr_def DIS_CHRS[] = {{(const ble_uuid_t *)&U_PNP, hid_access, (void *)6, nullptr, BLE_GATT_CHR_F_READ},
                                       {(const ble_uuid_t *)&U_MAKER, hid_access, (void *)7, nullptr, BLE_GATT_CHR_F_READ},
                                       {}};
-static ble_gatt_chr_def CS_CHRS[] = {
-    {(const ble_uuid_t *)&CS_RX, cs_access, nullptr, nullptr, BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
-    {(const ble_uuid_t *)&CS_TX, cs_access, nullptr, nullptr, BLE_GATT_CHR_F_NOTIFY, 0, &cs_tx_h},
+static ble_gatt_chr_def NUS_CHRS[] = {
+    {(const ble_uuid_t *)&NUS_RX, gb_access, nullptr, nullptr, BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
+    {(const ble_uuid_t *)&NUS_TX, gb_access, nullptr, nullptr, BLE_GATT_CHR_F_NOTIFY, 0, &gb_tx_h},
     {}};
 static const ble_gatt_svc_def GATT_SVCS[] = {
     {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_HID, nullptr, HID_CHRS},
     {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_DIS, nullptr, DIS_CHRS},
-    {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&CS_SVC, nullptr, CS_CHRS},
+    {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&NUS_SVC, nullptr, NUS_CHRS},
     {}};
 
 static bool hid_press(uint8_t mask) {  // press consumer control bitmask for 80 ms, then release
@@ -783,20 +804,11 @@ static bool hid_press(uint8_t mask) {  // press consumer control bitmask for 80 
   return true;
 }
 
-static bool camera_ready() {
-  return hid_ready || (cs_sub && cs_cam_ready);
-}
-
-static bool camera_shutter() {
-  if (cs_sub && cs_cam_ready) {
-    static const uint8_t cmd[] = {0xAB, 0x00, 0x04, 0xFF, 0x79, 0x80, 0x01};
-    return cs_send(cmd, sizeof(cmd));
-  }
-  return hid_press(1);
-}
-
 // ---------- Connection ----------
 static void bt_advertise();
+static const char *bt_dev_name() {
+  return cfg.bt_gb ? "Bangle.js Oriole" : "Oriole";
+}
 
 static int bt_gap(ble_gap_event *ev, void *) {
   switch (ev->type) {
@@ -810,20 +822,20 @@ static int bt_gap(ble_gap_event *ev, void *) {
       else LOG("bluetooth: connected\n");
       if (have_d && d.sec_state.encrypted) break;
       if (bt_state < BT_CONN || bt_state == BT_PAUSED) bt_state = BT_CONN;
-      bt_sec_at = millis() + 2500;  // wait briefly: Chronos subscribes without pairing, iPhone pairs/encrypts for ANCS
+      if (!cfg.bt_gb) bt_sec_at = millis() + 2500;  // wait briefly: Gadgetbridge subscribes without pairing, iPhone pairs for ANCS
       break;
     }
     case BLE_GAP_EVENT_DISCONNECT:
       LOG("bluetooth: disconnected (%d)\n", ev->disconnect.reason);
       bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, am_lost(), hid_ready = false, bas_level = 0, bt_sec_at = 0;
-      cs_sub = false, cs_cam_ready = false, cs_info_at = 0, cs_send_esp = false, cs_rx.len = 0, bt_peer = BT_PEER_NONE;
+      gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
       if (bt_state != BT_OFF && bt_state != BT_PAUSED) bt_advertise();  // not while it is being stopped
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
       bt_sec_at = 0;
       if (ev->enc_change.status) return LOG("bluetooth: pairing failed (%d)\n", ev->enc_change.status), 0;
       bt_conn = ev->enc_change.conn_handle;
-      if (!cs_sub) bt_state = BT_SECURE;
+      if (!gb_sub) bt_state = BT_SECURE;
       an_ns = an_cp = an_ds = an_ns_cccd = an_ds_cccd = 0, an_busy = false, an_qh = an_qt = 0, an_dh = an_dt;  // UIDs are per connection: no clears carried over
       LOG("bluetooth: encrypted\n");
       ble_svc_gatt_changed(0x0001, 0xFFFF);  // look at our services again: the camera remote may be new to it
@@ -847,15 +859,15 @@ static int bt_gap(ble_gap_event *ev, void *) {
       if (ev->subscribe.attr_handle == hid_report_h) {
         hid_ready = ev->subscribe.cur_notify;
         LOG("bluetooth: HID remote %s\n", hid_ready ? "ready" : "off");
-      } else if (ev->subscribe.attr_handle == cs_tx_h) {
-        cs_sub = ev->subscribe.cur_notify;
-        if (cs_sub) {
-          bt_sec_at = 0, bt_peer = BT_PEER_CHRONOS, bt_state = BT_READY, cs_info_at = millis() + 1500;
+      } else if (ev->subscribe.attr_handle == gb_tx_h) {
+        gb_sub = ev->subscribe.cur_notify;
+        if (gb_sub) {
+          bt_sec_at = 0, bt_peer = BT_PEER_GB, bt_state = BT_READY, gb_info_at = millis() + 1500;
           portENTER_CRITICAL(&md_mux);
-          md.valid = true, md.duration = 0, md.volume = -1, md_ver++;
+          md.valid = true, md.volume = -1, md_ver++;
           portEXIT_CRITICAL(&md_mux);
         }
-        LOG("bluetooth: Chronos %s\n", cs_sub ? "subscribed" : "unsubscribed");
+        LOG("bluetooth: Gadgetbridge %s\n", gb_sub ? "subscribed" : "unsubscribed");
       }
       break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -867,14 +879,19 @@ static int bt_gap(ble_gap_event *ev, void *) {
 
 static void bt_advertise() {
   if (bt_conn != BLE_HS_CONN_HANDLE_NONE) return;
+  const char *name = bt_dev_name();
   ble_hs_adv_fields f = {};
   f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-  f.sol_uuids128 = &ANCS_SVC, f.sol_num_uuids128 = 1;  // iPhone: list Oriole in Settings -> Bluetooth
   f.appearance = 0x00C0, f.appearance_is_present = 1;
-  const int e1 = ble_gap_adv_set_fields(&f);
   ble_hs_adv_fields r = {};
-  r.name = (const uint8_t *)"Oriole", r.name_len = 6, r.name_is_complete = 1;
-  r.uuids128 = &CS_SVC, r.num_uuids128 = 1, r.uuids128_is_complete = 1;  // Chronos (Android)
+  r.name = (const uint8_t *)name, r.name_len = strlen(name), r.name_is_complete = 1;
+  if (cfg.bt_gb) {  // Gadgetbridge mode: NUS in adv (25 B), "Bangle.js Oriole" in scan response (18 B)
+    f.uuids128 = &NUS_SVC, f.num_uuids128 = 1, f.uuids128_is_complete = 1;
+  } else {          // Default / iPhone mode: ANCS sol in adv (25 B), "Oriole" + NUS in scan response (26 B)
+    f.sol_uuids128 = &ANCS_SVC, f.sol_num_uuids128 = 1;
+    r.uuids128 = &NUS_SVC, r.num_uuids128 = 1, r.uuids128_is_complete = 1;
+  }
+  const int e1 = ble_gap_adv_set_fields(&f);
   const int e2 = ble_gap_adv_rsp_set_fields(&r);
   if (e1 || e2) LOG("bluetooth: adv fields failed (%d, %d)\n", e1, e2);
   ble_gap_adv_params p = {};
@@ -901,13 +918,13 @@ static void bt_start() {  // the net task
   ble_hs_cfg.sm_our_key_dist = ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
   ble_svc_gap_init(), ble_svc_gatt_init();
   if (ble_gatts_count_cfg(GATT_SVCS) || ble_gatts_add_svcs(GATT_SVCS)) LOG("bluetooth: GATT services failed\n");
-  ble_svc_gap_device_name_set("Oriole");
+  ble_svc_gap_device_name_set(bt_dev_name());
   ble_svc_gap_device_appearance_set(0x00C0);
   ble_store_config_init();
   if (bt_forget_req) bt_forget_req = false, ble_store_clear(), LOG("bluetooth: phone forgotten\n");
   nimble_port_freertos_init(bt_host_task);
   bt_inited = true;
-  LOG("bluetooth: on (%u KB of internal memory)\n",
+  LOG("bluetooth: on as \"%s\" (%u KB of internal memory)\n", bt_dev_name(),
       (unsigned)((before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) / 1024));
 }
 
@@ -919,7 +936,7 @@ static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED
   nimble_port_deinit();
   bt_inited = false, bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, bt_state = why, bt_sec_at = 0;
   hid_ready = false, bas_level = 0;
-  cs_sub = false, cs_cam_ready = false, cs_info_at = 0, cs_send_esp = false, cs_rx.len = 0, bt_peer = BT_PEER_NONE;
+  gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
   am_lost();
   if (oriole_clock_valid()) {
     const time_t t = time(nullptr);
@@ -934,10 +951,11 @@ static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED
 static void bt_radio(bool wifi) {
   const bool want = cfg.bt_on && !wifi;
   if (cfg.bt_on != bt_held) bt_held = cfg.bt_on, oriole_stay_awake(bt_held);  // its controller cannot sleep
-  if (want && !bt_inited) bt_start();
+  if (want && !bt_inited) bt_restart_req = false, bt_start();
   else if (!want && bt_inited) bt_stop(wifi ? BT_PAUSED : BT_OFF);
   else if (!want && bt_state != (wifi && cfg.bt_on ? BT_PAUSED : BT_OFF)) bt_state = wifi && cfg.bt_on ? BT_PAUSED : BT_OFF;
-  if (want && bt_forget_req) {  // forget, while it runs: drop the link and the bond, start again clean
+  if (want && (bt_forget_req || bt_restart_req)) {  // forget or name changed: restart cleanly
+    bt_restart_req = false;
     bt_stop(BT_OFF);
     bt_start();
   }
@@ -947,28 +965,30 @@ static void bt_apply() {  // the bt_on setting changed (cfg_changed, loop): the 
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
+static void bt_restart() {  // bt_gb toggled: restart advertising with the new name
+  bt_restart_req = true;
+  if (net_task_h) xTaskNotifyGive(net_task_h);
+}
+
 static void bt_forget() {  // the bond goes; the phone must forget "Oriole" too, then pair again
   bt_forget_req = true;
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
-static void bt_poll() {  // from loop(): timeouts, queued clears, battery refresh, Chronos handshake
-  if (bt_sec_at && bt_conn != BLE_HS_CONN_HANDLE_NONE && !cs_sub && (int32_t)(millis() - bt_sec_at) >= 0)
+static void bt_poll() {  // from loop(): timeouts, queued clears, battery refresh, Gadgetbridge handshake
+  if (bt_sec_at && bt_conn != BLE_HS_CONN_HANDLE_NONE && !gb_sub && (int32_t)(millis() - bt_sec_at) >= 0)
     bt_sec_at = 0, ble_gap_security_initiate(bt_conn);
   if (an_busy && millis() - an_busy_at > 4000) an_busy = false, an_len = 0, an_next();
-  if (!an_busy && an_dh != an_dt) an_next();  // a clear from the device (ANCS)
+  if (bt_peer == BT_PEER_IOS && !an_busy && an_dh != an_dt) an_next();  // a clear from the device (ANCS)
+  if (bt_peer == BT_PEER_GB && gb_sub && an_dh != an_dt) {              // a clear from the device (Gadgetbridge)
+    const uint32_t u = an_dq[an_dh];
+    an_dh = (an_dh + 1) % AN_DQ;
+    char b[64];
+    snprintf(b, sizeof(b), "{\"t\":\"notify\",\"n\":\"DISMISS\",\"id\":%lu}", (unsigned long)u);
+    gb_send_json(b);
+  }
   if (bas_level && bt_conn != BLE_HS_CONN_HANDLE_NONE && millis() - bas_at > 600000)  // iOS BAS battery refresh
     bas_at = millis(), ble_gattc_read(bt_conn, bas_level, bas_got, nullptr);
-  if (cs_sub && cs_info_at && (int32_t)(millis() - cs_info_at) >= 0) cs_info_at = 0, cs_handshake();
-  if (cs_sub && cs_bat_at && millis() - cs_bat_at > 600000) cs_send_battery();
-  if (cs_sub && cs_send_esp) {
-    cs_send_esp = false;
-    static const char info[] = "Oriole\nESP32-S3\n466x466 AMOLED";
-    uint8_t pkt[6 + sizeof(info) - 1];
-    const size_t n = sizeof(info) - 1;
-    pkt[0] = 0xAB, pkt[1] = (uint8_t)((n + 3) >> 8), pkt[2] = (uint8_t)(n + 3);
-    pkt[3] = 0xFE, pkt[4] = 0x92, pkt[5] = 0x80;
-    memcpy(pkt + 6, info, n);
-    cs_send(pkt, sizeof(pkt));
-  }
+  if (gb_sub && gb_info_at && (int32_t)(millis() - gb_info_at) >= 0) gb_info_at = 0, gb_handshake();
+  if (gb_sub && gb_bat_at && millis() - gb_bat_at > 600000) gb_send_battery();
 }

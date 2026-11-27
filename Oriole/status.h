@@ -65,6 +65,7 @@ static void cfg_changed(const char *name) {  // from loop(), right after `set` s
   else if (!strcmp(name, "tz")) net_apply_tz();
   else if (!strncmp(name, "wx_", 3)) wx_cmd_update = true, xTaskNotifyGive(wx_task_h);
   else if (!strcmp(name, "bt_on")) bt_apply();
+  else if (!strcmp(name, "bt_gb")) bt_restart();
   else if (!strcmp(name, "cal_url")) wx_cmd_update = true, xTaskNotifyGive(wx_task_h);  // read the new calendar
   else if (!strncmp(name, "ha_", 3)) home_refresh();
   else if (!strncmp(name, "wifi_", 5)) net_reconnect = true, net_poke();  // try the new network now

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Oriole · a smartwatch for the ESP32-S3</title>
-<meta name="description" content="Oriole is an open-source smartwatch firmware for the round Waveshare ESP32-S3 AMOLED board: Gemini voice assistant, ten watch faces, iPhone notifications and music, fourteen apps.">
+<title>Oriole · a companion device for the ESP32-S3</title>
+<meta name="description" content="Oriole is an open-source companion device firmware for the round Waveshare ESP32-S3 AMOLED board: Gemini voice assistant, ten clock faces, iPhone notifications and music, fourteen apps.">
 <meta property="og:title" content="Oriole">
-<meta property="og:description" content="An open-source smartwatch firmware for a round ESP32-S3 AMOLED board.">
+<meta property="og:description" content="An open-source companion device firmware for a round ESP32-S3 AMOLED board.">
 <meta property="og:image" content="https://el.github.io/oriole/screenshots/face_accent.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23050505' stroke='%23ff8c2b' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23ff8c2b'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -248,17 +248,17 @@ footer p { margin: 6px 0; max-width: 44em; }
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <div class="mono rv" style="--d:.05s">Open-source smartwatch firmware · ESP32-S3</div>
-      <h1 class="rv" style="--d:.15s">A real <em>smartwatch</em>,<br>on a round<br>AMOLED board.</h1>
-      <p class="lede rv" style="--d:.3s">Oriole turns the Waveshare ESP32-S3-Touch-AMOLED-1.75C into a watch you can wear: a Gemini voice
-        assistant, ten faces, your iPhone's notifications and music, and fourteen apps, all drawn at 60 frames a second.</p>
+      <div class="mono rv" style="--d:.05s">Open-source companion device · ESP32-S3</div>
+      <h1 class="rv" style="--d:.15s">A <em>companion device</em>,<br>on a round<br>AMOLED board.</h1>
+      <p class="lede rv" style="--d:.3s">Oriole turns the Waveshare ESP32-S3-Touch-AMOLED-1.75C into a dedicated companion device: a Gemini voice
+        assistant, ten clock faces, your iPhone's notifications and music, and fourteen apps, all drawn at 60 frames a second.</p>
       <div class="ctas rv" style="--d:.42s">
         <a class="btn primary" href="controller/">Install from your browser <span aria-hidden="true">→</span></a>
         <a class="btn ghost" href="https://github.com/el/oriole">Source on GitHub</a>
       </div>
       <div class="stats rv" style="--d:.55s">
         <div><b>60</b><span>frames per second</span></div>
-        <div><b>10</b><span>watch faces</span></div>
+        <div><b>10</b><span>clock faces</span></div>
         <div><b>14</b><span>apps</span></div>
         <div><b>466²</b><span>AMOLED pixels</span></div>
       </div>
@@ -268,14 +268,14 @@ footer p { margin: 6px 0; max-width: 44em; }
       <div>
         <div class="watch">
           <div class="screen" id="hero-screen">
-            <img class="on" src="screenshots/face_accent.png" alt="The Accent watch face" data-name="Accent">
-            <img src="screenshots/face_concentric.png" alt="The Concentric watch face" data-name="Concentric">
-            <img src="screenshots/face_modular.png" alt="The Modular watch face" data-name="Modular">
-            <img src="screenshots/face_classic.png" alt="The Classic watch face" data-name="Classic">
-            <img src="screenshots/face_arcs.png" alt="The Arcs watch face" data-name="Arcs">
-            <img src="screenshots/face_stacked.png" alt="The Stacked watch face" data-name="Stacked">
-            <img src="screenshots/face_utility.png" alt="The Utility watch face" data-name="Utility">
-            <img src="screenshots/face_analog.png" alt="The Analog watch face" data-name="Analog">
+            <img class="on" src="screenshots/face_accent.png" alt="The Accent clock face" data-name="Accent">
+            <img src="screenshots/face_concentric.png" alt="The Concentric clock face" data-name="Concentric">
+            <img src="screenshots/face_modular.png" alt="The Modular clock face" data-name="Modular">
+            <img src="screenshots/face_classic.png" alt="The Classic clock face" data-name="Classic">
+            <img src="screenshots/face_arcs.png" alt="The Arcs clock face" data-name="Arcs">
+            <img src="screenshots/face_stacked.png" alt="The Stacked clock face" data-name="Stacked">
+            <img src="screenshots/face_utility.png" alt="The Utility clock face" data-name="Utility">
+            <img src="screenshots/face_analog.png" alt="The Analog clock face" data-name="Analog">
           </div>
         </div>
         <div class="face-name"><span class="mono">Now showing</span><b id="hero-name">Accent</b></div>
@@ -286,10 +286,10 @@ footer p { margin: 6px 0; max-width: 44em; }
 
 <section id="faces">
   <div class="wrap">
-    <div class="kicker mono rv">01 · Watch faces</div>
+    <div class="kicker mono rv">01 · Clock faces</div>
     <h2 class="rv">Ten faces. <em>Long-press</em> to change.</h2>
     <p class="sub rv">Every digit rolls in like a mechanical counter. Pick a clock color, let night mode turn it a dim red after
-      dark, and when you put your arm down it fades to an Always On clock and sleeps until you lift it.</p>
+      dark, and when set aside it fades to an Always On clock and sleeps until you pick it up.</p>
     <div class="faces">
       <figure class="rv"><div class="disc"><img src="screenshots/face_classic.png" alt="Classic face" loading="lazy"></div><figcaption>Classic<span>date · clock · weather</span></figcaption></figure>
       <figure class="rv" style="--d:.06s"><div class="disc"><img src="screenshots/face_simple.png" alt="Simple face" loading="lazy"></div><figcaption>Simple<span>date and clock</span></figcaption></figure>
@@ -328,7 +328,7 @@ footer p { margin: 6px 0; max-width: 44em; }
         <h3>Quick settings</h3><p>Both batteries, Do Not Disturb, mute, night mode, brightness, Bluetooth. Long-press for more.</p>
       </div>
       <div class="pane c rv" style="--d:.2s">
-        <div class="disc"><img src="screenshots/face_analog.png" alt="The Analog watch face" loading="lazy"></div>
+        <div class="disc"><img src="screenshots/face_analog.png" alt="The Analog clock face" loading="lazy"></div>
       </div>
       <div class="pane e rv" style="--d:.1s">
         <span class="arrow">← Swipe left</span>
@@ -349,13 +349,13 @@ footer p { margin: 6px 0; max-width: 44em; }
     <div class="text">
       <div class="kicker mono rv">03 · Gemini</div>
       <h2 class="rv">Hold BOOT.<br>Ask. <em>Let go.</em></h2>
-      <p class="sub rv">The answer is spoken right from the watch. Oriole streams your voice to Gemini Live over Wi-Fi and plays the
+      <p class="sub rv">The answer is spoken right from the device. Oriole streams your voice to Gemini Live over Wi-Fi and plays the
         reply as it arrives, so it feels like a conversation, not a request.</p>
       <ul class="points rv">
         <li><b>Anywhere</b><span>Works from any screen, even from Always On.</span></li>
         <li><b>Interrupt</b><span>Press again while it talks to ask something else.</span></li>
         <li><b>Search</b><span>Answers can use Google Search for news, scores and facts.</span></li>
-        <li><b>History</b><span>Every question and answer, kept on the watch.</span></li>
+        <li><b>History</b><span>Every question and answer, kept on the device.</span></li>
       </ul>
     </div>
     <div class="art rv" style="--tint:#8ab4f8"><div class="disc"><img src="screenshots/gemini.png" alt="The Gemini screen" loading="lazy"></div></div>
@@ -366,14 +366,14 @@ footer p { margin: 6px 0; max-width: 44em; }
   <div class="wrap feature flip">
     <div class="text">
       <div class="kicker mono rv">04 · iPhone</div>
-      <h2 class="rv">Your iPhone,<br><em>on your wrist.</em></h2>
+      <h2 class="rv">Your iPhone,<br><em>always at hand.</em></h2>
       <p class="sub rv">Pair once in the iPhone's Bluetooth settings. No app to install: Oriole speaks the iPhone's own accessory
         protocols.</p>
       <ul class="points rv">
         <li><b>Notifications</b><span>A banner and a chime as they arrive, grouped by app.</span></li>
         <li><b>Music</b><span>What's playing, with play, pause, skip and volume.</span></li>
         <li><b>Time</b><span>The clock and time zone follow your phone.</span></li>
-        <li><b>Battery</b><span>The iPhone's charge, right next to the watch's.</span></li>
+        <li><b>Battery</b><span>The iPhone's charge, right next to the device's.</span></li>
         <li><b>Camera</b><span>A remote shutter, with a three-second timer.</span></li>
       </ul>
     </div>
@@ -434,11 +434,11 @@ footer p { margin: 6px 0; max-width: 44em; }
 <section id="install">
   <div class="wrap">
     <div class="kicker mono rv">07 · Install</div>
-    <h2 class="rv">On your wrist in <em>three steps.</em></h2>
+    <h2 class="rv">Up and running in <em>three steps.</em></h2>
     <p class="sub rv">You need the <a href="https://www.waveshare.com/esp32-s3-touch-amoled-1.75c.htm">Waveshare ESP32-S3-Touch-AMOLED-1.75C</a>,
       a USB-C cable, and Chrome or Edge on a computer.</p>
     <div class="steps">
-      <div class="step rv"><h3>Plug in the watch</h3><p>Connect it to your computer and open the web controller.</p></div>
+      <div class="step rv"><h3>Plug in the device</h3><p>Connect it to your computer and open the web controller.</p></div>
       <div class="step rv" style="--d:.1s"><h3>Install Oriole</h3><p>Tick Fresh install and press Update firmware. It takes about a minute, right in the browser.</p></div>
       <div class="step rv" style="--d:.2s"><h3>Set it up</h3><p>Connect, add your Wi-Fi and a free Gemini key, then pair your iPhone in its Bluetooth settings.</p></div>
     </div>

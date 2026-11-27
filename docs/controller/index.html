@@ -93,27 +93,27 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
     <span class="chip" id="chip-conn"><i></i><span>Not connected</span></span>
     <span class="chip" id="chip-wifi"><i></i><span>Wi-Fi</span></span>
     <span class="chip" id="chip-ai"><i></i><span>Assistant</span></span>
-    <button class="primary" id="btn-connect">Connect watch</button>
+    <button class="primary" id="btn-connect">Connect device</button>
   </div>
 </header>
 
 <main>
   <div class="col">
     <div class="banner" id="banner">
-      <b>Plug the watch in over USB, then press “Connect watch”</b> and pick the <i>USB JTAG/serial</i> port.
-      This page talks to the watch directly from Chrome or Edge (Web Serial); nothing is sent anywhere else.
-      On connect, the watch's clock is set from this computer.
+      <b>Plug the companion device in over USB, then press “Connect device”</b> and pick the <i>USB JTAG/serial</i> port.
+      This page talks to the device directly from Chrome or Edge (Web Serial); nothing is sent anywhere else.
+      On connect, the device's clock is set from this computer.
     </div>
 
     <section class="card">
       <h2>Status</h2>
       <p class="sub">Refreshed every few seconds while connected.</p>
-      <dl class="kv" id="status"><dt>Watch</dt><dd>not connected</dd></dl>
+      <dl class="kv" id="status"><dt>Device</dt><dd>not connected</dd></dl>
     </section>
 
     <section class="card" data-section="wifi">
       <h2>Wi-Fi</h2>
-      <p class="sub">The watch turns Wi-Fi on only while it needs it (assistant, weather, time) and off when idle. 2.4 GHz networks only. With more than one network set, it uses the strongest one in range.</p>
+      <p class="sub">The device turns Wi-Fi on only while it needs it (assistant, weather, time) and off when idle. 2.4 GHz networks only. With more than one network set, it uses the strongest one in range.</p>
       <div class="grid">
         <label>Network (SSID)
           <input type="text" data-key="wifi_ssid" list="ssids" autocomplete="off" spellcheck="false">
@@ -147,7 +147,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="ai">
       <h2>Assistant (Gemini Live)</h2>
-      <p class="sub">Hold BOOT on the watch, talk, release; the answer is spoken. Get a free API key at aistudio.google.com → “Get API key”.</p>
+      <p class="sub">Hold BOOT on the device, talk, release; the answer is spoken. Get a free API key at aistudio.google.com → “Get API key”.</p>
       <div class="grid">
         <label class="full">Gemini API key
           <input type="password" data-key="ai_key" data-secret autocomplete="off" spellcheck="false" placeholder="not set">
@@ -174,7 +174,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
         </label>
         <label class="full">System prompt
           <textarea data-key="ai_prompt" maxlength="1199"></textarea>
-          <span class="hint">The watch adds the local time and your city (first weather city) at the end.</span>
+          <span class="hint">The device adds the local time and your city (first weather city) at the end.</span>
         </label>
         <label class="check"><input type="checkbox" data-key="ai_search"> Google Search grounding (news, scores, facts)</label>
         <label class="check"><input type="checkbox" data-key="ai_auto_vad"> Automatic end-of-speech detection</label>
@@ -184,7 +184,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
         <button class="primary" data-save="ai">Save</button>
       </div>
       <div class="cmd">
-        <input type="text" id="ask" placeholder="Type a question to test (the watch speaks the answer)" maxlength="380">
+        <input type="text" id="ask" placeholder="Type a question to test (the device speaks the answer)" maxlength="380">
         <button id="btn-ask">Ask</button>
       </div>
     </section>
@@ -215,7 +215,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="weather">
       <h2>Weather</h2>
-      <p class="sub">Up to four places, from Open-Meteo. “City”, “City, Country” or “latitude, longitude”. The first one is on the watch face.</p>
+      <p class="sub">Up to four places, from Open-Meteo. “City”, “City, Country” or “latitude, longitude”. The first one is on the clock face.</p>
       <div class="grid">
         <label>Place 1 <input type="text" data-city="0" spellcheck="false"></label>
         <label>Place 2 <input type="text" data-city="1" spellcheck="false"></label>
@@ -261,7 +261,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
           <input type="text" data-key="tz" spellcheck="false" placeholder="auto">
         </label>
         <label class="check"><input type="checkbox" data-key="clock24"> 24-hour clock</label>
-        <label>Watch face
+        <label>Clock face
           <select data-key="face_style">
             <option value="0">Classic: date, clock, weather</option>
             <option value="1">Simple: date and clock</option>
@@ -293,7 +293,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="calendar">
       <h2>Calendar</h2>
-      <p class="sub">A private iCal link: in Google Calendar, Settings, your calendar, "Secret address in iCal format"; in iCloud, share the calendar publicly and copy its link. The watch shows the next 7 days and reads it again with the weather.</p>
+      <p class="sub">A private iCal link: in Google Calendar, Settings, your calendar, "Secret address in iCal format"; in iCloud, share the calendar publicly and copy its link. The device shows the next 7 days and reads it again with the weather.</p>
       <div class="grid">
         <label>Calendar link (iCal)
           <input type="password" data-key="cal_url" data-secret autocomplete="off" spellcheck="false" placeholder="not set">
@@ -306,7 +306,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="home">
       <h2>Home Assistant</h2>
-      <p class="sub">The Home app switches these. The address with its IP (the watch does not resolve .local names), a long-lived access token (your Home Assistant profile, Security), and the entities, separated by semicolons.</p>
+      <p class="sub">The Home app switches these. The address with its IP (the device does not resolve .local names), a long-lived access token (your Home Assistant profile, Security), and the entities, separated by semicolons.</p>
       <div class="grid">
         <label>Address
           <input type="text" data-key="ha_url" spellcheck="false" placeholder="http://192.168.1.20:8123">
@@ -324,15 +324,15 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
     </section>
 
     <section class="card">
-      <h2>Watch</h2>
-      <p class="sub">Update installs the newest Oriole from this site over USB and keeps your settings. The watch restarts when it is done.</p>
-      <dl class="kv"><dt>On the watch</dt><dd id="fw-watch">not connected</dd><dt>Newest</dt><dd id="fw-latest">checking…</dd></dl>
+      <h2>Device</h2>
+      <p class="sub">Update installs the newest Oriole from this site over USB and keeps your settings. The device restarts when it is done.</p>
+      <dl class="kv"><dt>On the device</dt><dd id="fw-watch">not connected</dd><dt>Newest</dt><dd id="fw-latest">checking…</dd></dl>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="fw-full"> Fresh install: also erase all settings (Wi-Fi, keys, pairing, scores)</label>
       <div class="fw-bar" id="fw-bar" hidden><div id="fw-fill"></div></div>
       <p class="hint" id="fw-msg"></p>
       <div class="actions" style="justify-content:flex-start">
         <button class="primary" id="btn-update">Update firmware</button>
-        <button data-cmd="reboot">Restart watch</button>
+        <button data-cmd="reboot">Restart device</button>
         <button id="btn-theme">Theme</button>
       </div>
     </section>
@@ -341,14 +341,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   <div class="col">
     <section class="card">
       <h2>Screen</h2>
-      <p class="sub">The watch's screen, live. Click to tap it, drag to swipe.</p>
+      <p class="sub">The device's screen, live. Click to tap it, drag to swipe.</p>
       <div class="screen-wrap"><canvas id="screen" width="466" height="466"></canvas></div>
       <div class="actions" style="justify-content:center">
         <label class="check" style="font-size:13px"><input type="checkbox" id="live"> Live</label>
         <button id="btn-shot">Refresh</button>
         <button data-cmd="wake">Wake</button>
         <button data-cmd="back">Back</button>
-        <button data-cmd="face">Watch face</button>
+        <button data-cmd="face">Clock face</button>
       </div>
     </section>
     <section class="card log-card">
@@ -360,7 +360,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
         <button id="btn-clear">Clear</button>
         <button id="btn-save-log">Download</button>
       </div>
-      <div id="log"><div class="empty">The watch's log appears here once connected.</div></div>
+      <div id="log"><div class="empty">The device's log appears here once connected.</div></div>
       <div class="cmd">
         <input type="text" id="cmdline" placeholder="Command (e.g. help, sys, status, ai)" spellcheck="false" autocomplete="off">
         <button id="btn-send">Send</button>
@@ -454,7 +454,7 @@ $('#btn-save-log').onclick = () => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let writeChain = Promise.resolve();
 function send(line, quiet) {
-  if (!writer) { toast('Connect the watch first'); return Promise.resolve(); }
+  if (!writer) { toast('Connect the device first'); return Promise.resolve(); }
   if (!quiet) addLog('> ' + line.replace(/^(set (?:wifi_pass\d?|ai_key|ha_token|cal_url) ).*/, '$1••••'), 'me');
   const data = new TextEncoder().encode(line + '\n');
   writeChain = writeChain.then(async () => {
@@ -535,7 +535,7 @@ async function readLoop() {
       try { reader.releaseLock(); } catch (e) {}
     }
   }
-  if (port) { toast('The watch was disconnected'); disconnect(); }
+  if (port) { toast('The device was disconnected'); disconnect(); }
 }
 
 function drawShot(px) {
@@ -596,13 +596,13 @@ function setChip(id, cls, text) {
   const c = $(id); c.className = 'chip ' + (cls || ''); c.querySelector('span').textContent = text;
 }
 function setConnected(on) {
-  $('#btn-connect').textContent = on ? 'Disconnect' : 'Connect watch';
+  $('#btn-connect').textContent = on ? 'Disconnect' : 'Connect device';
   setChip('#chip-conn', on ? 'ok' : '', on ? 'Connected' : 'Not connected');
   $('#banner').style.display = on ? 'none' : '';
   if (!on) {
     lastStatus = null, showFw();
     setChip('#chip-wifi', '', 'Wi-Fi'); setChip('#chip-ai', '', 'Assistant');
-    $('#status').innerHTML = '<dt>Watch</dt><dd>not connected</dd>';
+    $('#status').innerHTML = '<dt>Device</dt><dd>not connected</dd>';
   }
 }
 function fmtAge(s) {
@@ -673,7 +673,7 @@ function valueOf(el) {
 }
 function escapeValue(v) { return String(v).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n'); }
 function save(section) {
-  if (!writer) return toast('Connect the watch first');
+  if (!writer) return toast('Connect the device first');
   const card = $(`[data-section="${section}"]`);
   const changes = [];
   for (const el of $$('[data-key]', card)) {
@@ -692,7 +692,7 @@ function save(section) {
 }
 for (const b of $$('[data-save]')) b.onclick = () => save(b.dataset.save);
 for (const b of $$('[data-cmd]')) b.onclick = () => {
-  if (b.dataset.cmd === 'reboot' && !confirm('Restart the watch?')) return;
+  if (b.dataset.cmd === 'reboot' && !confirm('Restart the device?')) return;
   send(b.dataset.cmd);
 };
 $('#btn-time').onclick = () => { syncTime(false); toast('Time sent'); };
@@ -726,7 +726,7 @@ $('#btn-update').onclick = async () => {
   if (!('serial' in navigator)) return toast('This browser cannot talk to USB devices. Use Chrome or Edge on a computer.');
   if (!fwLatest) return toast('No firmware here: open this page from el.github.io/oriole');
   const full = $('#fw-full').checked;
-  if (full && !confirm('A fresh install erases every setting on the watch: Wi-Fi, the Gemini key, the iPhone pairing and more. Continue?')) return;
+  if (full && !confirm('A fresh install erases every setting on the device: Wi-Fi, the Gemini key, the iPhone pairing and more. Continue?')) return;
   const btn = $('#btn-update'), msg = t => { $('#fw-msg').textContent = t; addLog('update: ' + t, 'n'); };
   btn.disabled = true;
   let transport = null;
@@ -744,18 +744,18 @@ $('#btn-update').onclick = async () => {
     transport = new Transport(p, false);
     const quiet = { clean() {}, writeLine: l => addLog(l, ''), write: l => addLog(l, '') };
     const loader = new ESPLoader({ transport, baudrate: 921600, terminal: quiet });
-    msg('Starting the watch\'s bootloader…');
+    msg('Starting the device\'s bootloader…');
     await loader.main();
-    msg('Writing… keep the watch plugged in.');
+    msg('Writing… keep the device plugged in.');
     $('#fw-bar').hidden = false, $('#fw-fill').style.width = '0';
     await loader.writeFlash({
       fileArray: [{ data, address: full ? 0 : 0x10000 }], flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep',
       eraseAll: false, compress: true, reportProgress: (i, w, t) => { $('#fw-fill').style.width = (100 * w / t).toFixed(1) + '%'; },
     });
     await loader.after('hard_reset');
-    msg(`Done: Oriole ${fwLatest.version} is installed. The watch restarts; press Connect watch again in a few seconds.`);
+    msg(`Done: Oriole ${fwLatest.version} is installed. The device restarts; press Connect device again in a few seconds.`);
   } catch (e) {
-    msg('Update failed: ' + (e.message || e) + '. Try again; if the watch does not show up, hold BOOT while plugging it in.');
+    msg('Update failed: ' + (e.message || e) + '. Try again; if the device does not show up, hold BOOT while plugging it in.');
   } finally {
     try { await transport?.disconnect(); } catch (e) {}
     btn.disabled = false;

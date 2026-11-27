@@ -1,12 +1,12 @@
 # Oriole
 
-Oriole is a smartwatch firmware for the round **Waveshare ESP32-S3-Touch-AMOLED-1.75C**. It has a Gemini voice
-assistant, ten watch faces, iPhone notifications and music control over Bluetooth, and a set of everyday apps. The
+Oriole is a companion device firmware for the round **Waveshare ESP32-S3-Touch-AMOLED-1.75C**. It has a Gemini voice
+assistant, ten clock faces, iPhone notifications and music control over Bluetooth, and a set of everyday apps. The
 interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI library written for this board.
 
 **Website:** [el.github.io/oriole](https://el.github.io/oriole/) · **Install from the browser:** [web controller](https://el.github.io/oriole/controller/)
 
-### Ten watch faces
+### Ten clock faces
 
 | Classic | Simple | Time only | Analog | Stacked |
 | :---: | :---: | :---: | :---: | :---: |
@@ -29,23 +29,23 @@ interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI li
 **Gemini.** Hold **BOOT** on any screen, talk, and let go. The answer is spoken through the speaker. It uses Gemini
 Live over Wi-Fi and can search the web. Past questions and answers are kept in History.
 
-**Watch faces.** Ten styles: Classic (with the weather), Simple, Time only, Analog, Stacked, Arcs, Concentric, Accent,
+**Clock faces.** Ten styles: Classic (with the weather), Simple, Time only, Analog, Stacked, Arcs, Concentric, Accent,
 Modular and Utility. There are five clock colors and a night mode that turns the face dim red. Long-press the face
-to switch styles. When left alone, the watch dims to an Always On clock and sleeps until you touch it, press a button
-or lift it.
+to switch styles. When left alone, the device dims to an Always On clock and sleeps until you touch it, press a button
+or pick it up.
 
 **Around the face.**
-- **Swipe right:** Quick settings. This shows the watch and iPhone battery levels, plus Do Not Disturb, mute, night
+- **Swipe right:** Quick settings. This shows the device and iPhone battery levels, plus Do Not Disturb, mute, night
   mode, brightness (low or high), Bluetooth and screen lock. Long-press a button to open its settings.
 - **Swipe left:** Tiles for the weather, the next calendar event, what's playing (with play/pause) and the timer.
 - **Swipe down from the top edge:** your notifications.
 - **Swipe up:** all apps.
 
-**iPhone, over Bluetooth.** Once paired, the watch shows:
-- **Notifications:** grouped by app, with a banner and a chime. Clearing them on the watch clears them on the iPhone.
+**iPhone, over Bluetooth.** Once paired, the device shows:
+- **Notifications:** grouped by app, with a banner and a chime. Clearing them on the device clears them on the iPhone.
 - **Music:** what's playing, with play/pause, skip and volume.
-- **Time and battery:** the iPhone sets the watch's clock and time zone, and its battery level appears on the watch.
-- **Camera shutter:** the watch can take a photo with the iPhone's camera.
+- **Time and battery:** the iPhone sets the device's clock and time zone, and its battery level appears on the device.
+- **Camera shutter:** the device can take a photo with the iPhone's camera.
 
 **Apps.**
 
@@ -64,43 +64,43 @@ or lift it.
 | Level | a bubble level; tap to set the current angle as level |
 | Noise | how loud it is around you, with a warning after three loud minutes |
 | Games | Pop, Tilt, Orbit, Echo, Quick and Dodge, with best scores |
-| Settings | watch face, display, sound, Gemini, Wi-Fi, Bluetooth, battery, restart and power off |
+| Settings | clock face, display, sound, Gemini, Wi-Fi, Bluetooth, battery, restart and power off |
 
 **Web controller.** Everything is set up from [one web page](https://el.github.io/oriole/controller/) in Chrome or
 Edge, over USB: Wi-Fi (up to three
 networks), the Gemini key, voice and language, weather places, the clock, the calendar link and Home Assistant. It
-also has a live, clickable view of the screen and the watch's log.
+also has a live, clickable view of the screen and the device's log.
 
 ## Gestures and buttons
 
 | Where | Do this | What happens |
 | --- | --- | --- |
 | Anywhere | hold BOOT, talk, let go | Gemini answers aloud |
-| Watch face | swipe right / left | Quick settings / Tiles |
-| Watch face | swipe down from the top edge | notifications |
-| Watch face | swipe up | all apps |
-| Watch face | long press | pick a face style |
-| Watch face | tap the weather or the song | Weather or Music |
+| Clock face | swipe right / left | Quick settings / Tiles |
+| Clock face | swipe down from the top edge | notifications |
+| Clock face | swipe up | all apps |
+| Clock face | long press | pick a face style |
+| Clock face | tap the weather or the song | Weather or Music |
 | Any app | swipe right from the left edge | back (from the app list: the face) |
-| Any app | swipe up from the bottom edge | the watch face |
+| Any app | swipe up from the bottom edge | the clock face |
 | Anywhere | press PWR / long-press PWR | lock / unlock the touch screen |
-| Always On | touch, press BOOT or lift the watch | back where you were |
+| Always On | touch, press BOOT or lift the device | back where you were |
 
 ## Setting it up
 
 1. Open the web controller at **[el.github.io/oriole](https://el.github.io/oriole/controller/)** in Chrome or Edge on
-   a computer, and plug the watch in over USB.
-2. **Install Oriole:** in the Watch card, tick **Fresh install** and click **Update firmware**, then pick the
+   a computer, and plug the device in over USB.
+2. **Install Oriole:** in the Device card, tick **Fresh install** and click **Update firmware**, then pick the
    *USB JTAG/serial* port. Later updates are the same button without Fresh install, which keeps your settings.
-3. Click **Connect watch** and choose the same port. The watch takes the computer's time.
-4. **Wi-Fi:** scan, pick your network, enter the password and save. The watch supports 2.4 GHz networks only.
+3. Click **Connect device** and choose the same port. The device takes the computer's time.
+4. **Wi-Fi:** scan, pick your network, enter the password and save. The device supports 2.4 GHz networks only.
 5. **Gemini:** paste a free API key from [Google AI Studio](https://aistudio.google.com/apikey) and save.
 6. **Weather:** enter up to four places, such as "Paris" or "48.85, 2.35", and save.
 7. **iPhone:** on the iPhone, open Settings → Bluetooth, tap **Oriole** and allow notifications.
 8. Optionally, add a calendar's private iCal link and your Home Assistant address, token and entities.
 
 Wi-Fi and Bluetooth share memory. Wi-Fi turns on only for Gemini, the weather, the calendar and Home Assistant, and
-Bluetooth pauses for those few seconds. With Bluetooth on, the watch sleeps less, so the battery runs down faster.
+Bluetooth pauses for those few seconds. With Bluetooth on, the device sleeps less, so the battery runs down faster.
 
 ## The board
 
@@ -125,7 +125,7 @@ kept while the board has power.
 
 Each [release](https://github.com/el/oriole/releases) has two files:
 
-- `oriole-X.Y.Z-full.bin`: a fresh install, written at **0x0**. It erases the watch's settings.
+- `oriole-X.Y.Z-full.bin`: a fresh install, written at **0x0**. It erases the device's settings.
 - `oriole-X.Y.Z-app.bin`: an update, written at **0x10000**. It keeps the settings.
 
 Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
@@ -165,7 +165,7 @@ run `python3 tools/oriole_assets.py Oriole` (it needs `numpy` and `pillow`).
 
 ## USB commands
 
-The web controller talks to the watch over the USB serial port (115200 baud). You can send the same commands from
+The web controller talks to the device over the USB serial port (115200 baud). You can send the same commands from
 its command line or any serial terminal.
 
 | Command | What it does |
@@ -178,7 +178,7 @@ its command line or any serial terminal.
 | `wifi scan` | list nearby networks |
 | `weather` | update the weather now |
 | `open N` | open app N in the app list (0 is Gemini, 13 is Settings) |
-| `face`, `back` | go to the watch face, go back |
+| `face`, `back` | go to the clock face, go back |
 | `tap X Y`, `swipe up/down/left/right` | simulate touch |
 | `shot` | send a screenshot |
 | `wake`, `sleep`, `idle N` | wake, sleep, and the seconds before Always On |
@@ -188,7 +188,7 @@ its command line or any serial terminal.
 
 | Folder | What's inside |
 | --- | --- |
-| `Oriole/` | the firmware: apps, watch faces, Gemini, Bluetooth, Wi-Fi and settings, one header each |
+| `Oriole/` | the firmware: apps, clock faces, Gemini, Bluetooth, Wi-Fi and settings, one header each |
 | `libraries/Oriole/` | the UI library: display and touch drivers, the frame engine, drawing, springs, lists, transitions, audio and sleep |
 | `docs/controller/` | the web controller, a single HTML file |
 | `tools/` | the font and icon generator |

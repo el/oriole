@@ -1016,6 +1016,16 @@ struct FindOverlayUi {
 };
 static FindOverlayUi &fm_ui = psram_new<FindOverlayUi>();
 
+struct PowerMenuUi {
+  OrioleItem bg, head, sub;
+  OrioleItem btn[2], lab[2];
+  OrioleItem pwr_arc, pwr_stem, rst_arc, rst_arr[2];
+  Press p[2];
+  Button cancel;
+};
+static PowerMenuUi &pm_ui = psram_new<PowerMenuUi>();
+static int pm_armed = -1;
+
 static void call_tick() {  // every frame, before power_tick: wake screen & play ringtone / find-me alert
   if (call_ver != cl_seen) {
     cl_seen = call_ver;
@@ -1047,11 +1057,17 @@ static void call_tick() {  // every frame, before power_tick: wake screen & play
     pw_active_us = esp_timer_get_time();
     if ((int32_t)(millis() + 300 - ai_chime_until) >= 0)
       ai_chime_mode = 4, ai_chime_until = millis() + 1400;
+  } else if (pwr_menu_on) {
+    if (pw_mode != PW_ACTIVE) pw_cmd_wake = true;
+    pw_active_us = esp_timer_get_time();
   }
 }
 
 static void call_overlay_update(float dt) {
-  if (!cl_active && !find_me_on) return;
+  if (!cl_active && !find_me_on && !pwr_menu_on) {
+    pm_armed = -1, pm_ui.cancel.armed = false;
+    return;
+  }
   cl_phase += dt;
   OrioleFinger &f = oriole_finger;
   if (cl_active) {
@@ -1072,14 +1088,39 @@ static void call_overlay_update(float dt) {
     if (!f.down) cl_armed = -1;
     return;
   }
-  // Find Oriole alert overlay
-  fm_ui.stop_btn.x = CX, fm_ui.stop_btn.y = 368, fm_ui.stop_btn.w = 220, fm_ui.stop_btn.h = 74, fm_ui.stop_btn.primary = true;
-  const bool hit = btn_update(fm_ui.stop_btn, dt, true);
-  if (f.pressed && !f.owner) oriole_finger_claim(&fm_ui);
-  if (hit || (f.tap && f.owner == &fm_ui)) {
-    find_me_on = false, find_me_ver++;
-    if (ai_chime_mode == 4) ai_chime_until = millis();
+  if (find_me_on) {
+    // Find Oriole alert overlay
+    fm_ui.stop_btn.x = CX, fm_ui.stop_btn.y = 368, fm_ui.stop_btn.w = 220, fm_ui.stop_btn.h = 74, fm_ui.stop_btn.primary = true;
+    const bool hit = btn_update(fm_ui.stop_btn, dt, true);
+    if (f.pressed && !f.owner) oriole_finger_claim(&fm_ui);
+    if (hit || (f.tap && f.owner == &fm_ui)) {
+      find_me_on = false, find_me_ver++;
+      if (ai_chime_mode == 4) ai_chime_until = millis();
+    }
+    return;
   }
+  // Power Menu overlay (long-press PWR when unlocked)
+  static const float PX[2] = {CX - 86, CX + 86}, PY = 212, PR = 50;
+  pm_ui.cancel.x = CX, pm_ui.cancel.y = 374, pm_ui.cancel.w = 190, pm_ui.cancel.h = 64, pm_ui.cancel.primary = false;
+  const bool cancel_hit = btn_update(pm_ui.cancel, dt, !dv_do);
+  if (f.pressed) {
+    oriole_finger_claim(&pm_ui);
+    pm_armed = -1;
+    if (!dv_do) {
+      for (int i = 0; i < 2; i++)
+        if (hypotf(f.x0 - PX[i], f.y0 - PY) < PR + 14) pm_armed = i;
+    }
+  }
+  if (f.dragging) pm_armed = -1;
+  if (!dv_do) {
+    if (cancel_hit || (f.released && f.owner == &pm_ui && f.x - f.x0 > 90 && fabsf(f.y - f.y0) < 80)) {
+      pwr_menu_on = false;
+    } else if (f.tap && f.owner == &pm_ui && pm_armed >= 0) {
+      dv_do = pm_armed == 0 ? DV_OFF : DV_RESTART;
+    }
+  }
+  for (int i = 0; i < 2; i++) press_update(pm_ui.p[i], i == pm_armed && f.down, dt);
+  if (!f.down) pm_armed = -1;
 }
 
 static void call_overlay_layout() {
@@ -1140,6 +1181,52 @@ static void call_overlay_layout() {
   oriole_item_commit(fm_ui.head), oriole_item_commit(fm_ui.sub);
   const OrioleView id;
   btn_layout(fm_ui.stop_btn, "I'm here", id, fa);
+
+  // Power Menu overlay (long-press PWR when unlocked; lower priority than call / find)
+  const float pa = !cl_active && !find_me_on && pwr_menu_on ? 1 : 0;
+  pm_ui.bg.kind = HI_CIRCLE, pm_ui.bg.x = pm_ui.bg.y = CX, pm_ui.bg.r = CX + 2, pm_ui.bg.scale = 1;
+  pm_ui.bg.color = 0x0A0B0E, pm_ui.bg.alpha = pa, pm_ui.bg.on_black = true;
+  oriole_item_commit(pm_ui.bg);
+  const char *phead = dv_do == DV_OFF ? "Turning off..." : dv_do == DV_RESTART ? "Restarting..." : "Power";
+  const char *psub = dv_do == DV_OFF ? "PWR turns it back on" : "";
+  text_mid(pm_ui.head, t_title, phead, ap_mid_head, CX, 92, 1, TEXT, pa, &pm_ui.bg);
+  text_mid(pm_ui.sub, t20, psub, ap_mid_t20, CX, 130, 1, DIM, pa && psub[0] ? 1 : 0, &pm_ui.bg);
+  oriole_item_commit(pm_ui.head), oriole_item_commit(pm_ui.sub);
+  static const float PX[2] = {CX - 86, CX + 86}, PY = 212;
+  static const uint32_t PC[2] = {0xF28B82, 0xA8C7FA};
+  static const char *const PL[2] = {"Power off", "Restart"};
+  for (int i = 0; i < 2; i++) {
+    const float s = 1 - 0.1f * oriole_clamp01(pm_ui.p[i].s.x);
+    OrioleItem &b = pm_ui.btn[i];
+    b.kind = HI_CIRCLE, b.x = PX[i], b.y = PY, b.r = 50, b.scale = s, b.color = PC[i], b.alpha = pa, b.on_black = true;
+    oriole_item_commit(b);
+    text_mid(pm_ui.lab[i], t20, PL[i], ap_mid_t20, PX[i], PY + 74, 1, TEXT, pa, &pm_ui.bg);
+    oriole_item_commit(pm_ui.lab[i]);
+  }
+  // Power off icon (IEC 5009: open circle + top stem)
+  const float s0 = 1 - 0.1f * oriole_clamp01(pm_ui.p[0].s.x);
+  pm_ui.pwr_arc.kind = HI_ARC, pm_ui.pwr_arc.x = PX[0], pm_ui.pwr_arc.y = PY, pm_ui.pwr_arc.r = 15, pm_ui.pwr_arc.w = 4.2f;
+  pm_ui.pwr_arc.a0 = 0.65f, pm_ui.pwr_arc.a1 = 2 * ORIOLE_PI - 0.65f, pm_ui.pwr_arc.scale = s0;
+  pm_ui.pwr_arc.color = 0x131416, pm_ui.pwr_arc.alpha = pa, pm_ui.pwr_arc.on_black = false;
+  oriole_item_commit(pm_ui.pwr_arc);
+  pm_ui.pwr_stem.kind = HI_LINE, pm_ui.pwr_stem.x = PX[0], pm_ui.pwr_stem.y = PY - 18 * s0;
+  pm_ui.pwr_stem.w = PX[0], pm_ui.pwr_stem.h = PY - 4 * s0, pm_ui.pwr_stem.r = 2.1f * s0, pm_ui.pwr_stem.scale = 1;
+  pm_ui.pwr_stem.color = 0x131416, pm_ui.pwr_stem.alpha = pa, pm_ui.pwr_stem.on_black = false;
+  oriole_item_commit(pm_ui.pwr_stem);
+  // Restart icon (clockwise refresh arc + arrowhead at top-right)
+  const float s1 = 1 - 0.1f * oriole_clamp01(pm_ui.p[1].s.x);
+  pm_ui.rst_arc.kind = HI_ARC, pm_ui.rst_arc.x = PX[1], pm_ui.rst_arc.y = PY, pm_ui.rst_arc.r = 15, pm_ui.rst_arc.w = 4.2f;
+  pm_ui.rst_arc.a0 = 1.65f, pm_ui.rst_arc.a1 = 2 * ORIOLE_PI + 0.72f, pm_ui.rst_arc.scale = s1;
+  pm_ui.rst_arc.color = 0x131416, pm_ui.rst_arc.alpha = pa, pm_ui.rst_arc.on_black = false;
+  oriole_item_commit(pm_ui.rst_arc);
+  const float tx = PX[1] + 15 * sinf(0.72f) * s1, ty = PY - 15 * cosf(0.72f) * s1;
+  for (int k = 0; k < 2; k++) {
+    OrioleItem &a = pm_ui.rst_arr[k];
+    a.kind = HI_LINE, a.x = tx - (k ? 8.0f : 0.0f) * s1, a.y = ty - (k ? 0.0f : 8.0f) * s1;
+    a.w = tx, a.h = ty, a.r = 2.1f * s1, a.scale = 1, a.color = 0x131416, a.alpha = pa, a.on_black = false;
+    oriole_item_commit(a);
+  }
+  btn_layout(pm_ui.cancel, "Cancel", id, pa);
 }
 
 static void call_overlay_draw() {
@@ -1154,11 +1241,19 @@ static void call_overlay_draw() {
     oriole_item_draw(fm_ui.head), oriole_item_draw(fm_ui.sub);
     btn_draw(fm_ui.stop_btn);
   }
+  if (pm_ui.bg.shown) {
+    oriole_item_draw(pm_ui.bg), oriole_item_draw(pm_ui.head), oriole_item_draw(pm_ui.sub);
+    for (int i = 0; i < 2; i++) oriole_item_draw(pm_ui.btn[i]), oriole_item_draw(pm_ui.lab[i]);
+    oriole_item_draw(pm_ui.pwr_arc), oriole_item_draw(pm_ui.pwr_stem);
+    oriole_item_draw(pm_ui.rst_arc), oriole_item_draw(pm_ui.rst_arr[0]), oriole_item_draw(pm_ui.rst_arr[1]);
+    btn_draw(pm_ui.cancel);
+  }
 }
 
 // ---------- Build ----------
 static void apps_build() {
   fm_ui.stop_btn = {CX, 368, 220, 74, true};
+  pm_ui.cancel = {CX, 374, 190, 64, false};
   oriole_command("call", [](const char *a) {
     if (!strcmp(a, "end") || !strcmp(a, "off")) call_set(false, 0, BT_PEER_NONE, "", ""), Serial.println("OK call end");
     else call_set(true, 0xCA11, BT_PEER_NONE, *a ? a : "Alex Rivera", "+1 (555) 014-8920"), Serial.println("OK call");

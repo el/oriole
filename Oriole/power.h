@@ -69,8 +69,8 @@ static void power_tick(float dt) {
       if (pw_cmd_sleep || (pw_idle_s && now - pw_active_us > pw_idle_s * 1000000ll)) pw_fade(pw_aod_on);
       break;
     case PW_FADING:
-      // Touched, BOOT or picked up while fading out — the screen stays
-      if (f.down || boot || busy || moved) {
+      // Touched, BOOT, picked up, or Power Menu opened while fading out — the screen stays
+      if (f.down || boot || busy || moved || pwr_menu_on) {
         pw_mode = PW_ACTIVE, pw_keep_lit = false, dp_power.target = 1, pw_active_us = now;
       } else if (dp_power.x < 0.01f) {
         if (pw_to_aod) {

@@ -105,6 +105,19 @@ void oriole_nav_begin(const OrioleScreen &h) {
 }
 
 bool oriole_nav_open(const OrioleScreen &s) {
+  if (has_face && over_on && over_q.target > 0.5f) {
+    // Opened from a screen over the face (e.g. Weather -> Forecast, Gemini -> History, or tapping a banner):
+    // show it as the over-face screen instead of mutating the hidden main stack while sheet == 0
+    if (over.layout) over.layout({0, 0, 1, 0});
+    over = s, over_closing = false, over_drag = false;
+    if (over.enter) over.enter();
+    const void *owner = oriole_finger.owner;
+    oriole_finger.owner = &over_owner;
+    if (over.update) over.update(0);
+    oriole_finger.owner = owner;
+    return true;
+  }
+  if (has_face && (sheet_drag || sheet.target < 0.5f)) return false;  // never open on hidden main stack while on/going to face
   if ((view != V_HOME && view != V_TOP) || depth >= NAV_MAX) return false;
   if (has_face && !sheet_drag && sheet.target == 1) oriole_spring_set(sheet, 1);  // главный ещё доезжал — сразу на место
   OrioleScreen &top = scr[++depth];
@@ -273,14 +286,15 @@ static void over_views(OrioleView &vf, OrioleView &vo) {
 // Пришли на циферблат: открытый на главном экран закрыть, главный — в начало (его enter): в следующий раз его
 // открывают, как впервые. Назад жестом слева с открытого экрана главный, наоборот, остаётся, где был
 static void face_arrived() {
-  if (!main_seen) return;
+  if (!main_seen && view == V_HOME && depth == 0) return;
+  const bool was_main = main_seen;
   main_seen = false;
-  if (view != V_HOME) {
+  if (view != V_HOME || depth > 0) {
     for (; depth > 0; depth--)
       if (scr[depth].layout) scr[depth].layout({0, 0, 1, 0});
     view = V_HOME, back_drag = false;
   }
-  if (scr[0].enter) scr[0].enter();
+  if (was_main && scr[0].enter) scr[0].enter();
 }
 
 // Жест с главного на циферблат: 1 — свайп вниз от верхнего края, −1 — вверх от нижнего, 0 — не он. Какой — у
@@ -319,7 +333,7 @@ static bool sheet_update(float dt) {
     }
   }
   if (cmd_face >= 0) {
-    if (here && !sheet_drag) {
+    if ((here || cmd_face == 0) && !sheet_drag) {
       if (sheet.x == sheet.target) {  // с места; в пути — тот же переход вперёд или назад
         sheet_in = cmd_face == 1;
         sheet_dir = cmd_face == 0 && view == V_TOP && scr[depth].home == ORIOLE_HOME_UP ? -1 : 1;
@@ -413,7 +427,7 @@ void oriole_nav_update(float dt) {
     T.nx = p * ORIOLE_W, T.ns = 1 - 0.2f * p, T.na = 1;
     T.ox = -(1 - p) * ORIOLE_W / 2, T.os = 0.8f + 0.2f * p, T.oa = 0.5f + 0.5f * p;
   }
-  if (view == V_OPEN || view == V_BACK) {
+  if ((view == V_OPEN || view == V_BACK) && (!has_face || sheet.x > 0.0005f)) {
     v_home = {T.ox, 0, T.os, T.oa};
     v_top = {T.nx, 0, T.ns, T.na, true};
     clip = true;

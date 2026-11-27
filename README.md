@@ -137,7 +137,7 @@ Each [release](https://github.com/el/oriole/releases) has two files:
 Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
 
 ```bash
-esptool --chip esp32s3 write-flash 0x0 oriole-2.2.0-full.bin
+esptool --chip esp32s3 write-flash 0x0 oriole-2.2.1-full.bin
 ```
 
 If the board doesn't show up, hold **BOOT** while plugging it in.

@@ -139,6 +139,7 @@ static OrioleItem dp_head, dp_label, dp_hint;
 // The lock
 #define DP_LOCK_Y 15.0f  // the lock's middle: where the time's letters are at the top (radius 219 from the center)
 static volatile bool dp_locked;  // settings.h saves it (from loop())
+static volatile bool pwr_menu_on;  // apps.h: full-screen Power Menu overlay (long-press PWR when unlocked)
 static OrioleSpring dp_lock;       // 0 — unlocked, 1 — locked: the brightness and the lock icon glide between the two
 static OrioleSpringK K_DP_LOCK;
 static uint32_t dp_shake_at;     // the locked screen was touched then: the lock wiggles
@@ -177,12 +178,14 @@ static void dp_lock_set(bool on) {
 
 // Every frame, whatever is on screen: the catch-up, the brightness and the lock (BOOT — power.h)
 static void display_tick(float dt) {
-  // PWR: a click locks, a long press unlocks (a long press doesn't also click: the chip reports one or the other)
+  // PWR: click locks (or closes Power Menu); long press unlocks when locked, or toggles Power Menu when unlocked
   const uint8_t pwr = oriole_pwr_event();
   if (pwr & ORIOLE_PWR_LONG) {
     if (dp_locked) dp_lock_set(false);
+    else pwr_menu_on = !pwr_menu_on, LOG("power menu: %s\n", pwr_menu_on ? "open" : "close");
   } else if (pwr & ORIOLE_PWR_CLICK) {
-    if (!dp_locked) dp_lock_set(true);
+    if (pwr_menu_on) pwr_menu_on = false, LOG("power menu: close\n");
+    else if (!dp_locked) dp_lock_set(true);
   }
   if (oriole_finger_blocked() && dp_locked) dp_shake_at = oriole_ms() | 1;
   oriole_spring_run(dp_power, K_DP_POWER, dt);

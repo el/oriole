@@ -1,4 +1,25 @@
+# Build output (arduino-cli --export-binaries, the asset tool's previews)
 build/
-.DS_Store
-__pycache__/
+Oriole/build/
+*.bin
+*.elf
+*.map
+
+# Fonts the asset tool downloads on first run (tools/oriole_assets.py)
 tools/fonts/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors and the OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Local secrets (API keys, tokens): never committed
+.env
+*.local

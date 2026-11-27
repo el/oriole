@@ -10,19 +10,19 @@ interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI li
 
 | Classic | Simple | Time only | Analog | Stacked |
 | :---: | :---: | :---: | :---: | :---: |
-| ![](docs/screenshots/face_classic.png) | ![](docs/screenshots/face_simple.png) | ![](docs/screenshots/face_time.png) | ![](docs/screenshots/face_analog.png) | ![](docs/screenshots/face_stacked.png) |
+| <img src="docs/screenshots/face_classic.png" alt="Classic" width="150"> | <img src="docs/screenshots/face_simple.png" alt="Simple" width="150"> | <img src="docs/screenshots/face_time.png" alt="Time only" width="150"> | <img src="docs/screenshots/face_analog.png" alt="Analog" width="150"> | <img src="docs/screenshots/face_stacked.png" alt="Stacked" width="150"> |
 | **Arcs** | **Concentric** | **Accent** | **Modular** | **Utility** |
-| ![](docs/screenshots/face_arcs.png) | ![](docs/screenshots/face_concentric.png) | ![](docs/screenshots/face_accent.png) | ![](docs/screenshots/face_modular.png) | ![](docs/screenshots/face_utility.png) |
+| <img src="docs/screenshots/face_arcs.png" alt="Arcs" width="150"> | <img src="docs/screenshots/face_concentric.png" alt="Concentric" width="150"> | <img src="docs/screenshots/face_accent.png" alt="Accent" width="150"> | <img src="docs/screenshots/face_modular.png" alt="Modular" width="150"> | <img src="docs/screenshots/face_utility.png" alt="Utility" width="150"> |
 
 ### Around the face and in the apps
 
 | Face picker | Quick settings | Tiles | Apps | Gemini |
 | :---: | :---: | :---: | :---: | :---: |
-| ![](docs/screenshots/picker.png) | ![](docs/screenshots/quick_settings.png) | ![](docs/screenshots/tile_timer.png) | ![](docs/screenshots/menu.png) | ![](docs/screenshots/gemini.png) |
-| **Timer** | **Stopwatch** | **Level** | **Noise** | **Camera** |
-| ![](docs/screenshots/timer.png) | ![](docs/screenshots/stopwatch.png) | ![](docs/screenshots/level.png) | ![](docs/screenshots/noise.png) | ![](docs/screenshots/camera.png) |
-| **Games** | **Settings** | **Display** | | |
-| ![](docs/screenshots/games.png) | ![](docs/screenshots/settings.png) | ![](docs/screenshots/display.png) | | |
+| <img src="docs/screenshots/picker.png" alt="Face picker" width="150"> | <img src="docs/screenshots/quick_settings.png" alt="Quick settings" width="150"> | <img src="docs/screenshots/tile_timer.png" alt="Tiles" width="150"> | <img src="docs/screenshots/menu.png" alt="Apps" width="150"> | <img src="docs/screenshots/gemini.png" alt="Gemini" width="150"> |
+| **Weather** | **World clock** | **Timer** | **Stopwatch** | **Level** |
+| <img src="docs/screenshots/weather.png" alt="Weather" width="150"> | <img src="docs/screenshots/world_clock.png" alt="World clock" width="150"> | <img src="docs/screenshots/timer.png" alt="Timer" width="150"> | <img src="docs/screenshots/stopwatch.png" alt="Stopwatch" width="150"> | <img src="docs/screenshots/level.png" alt="Level" width="150"> |
+| **Noise** | **Camera** | **Games** | **Settings** | **Display** |
+| <img src="docs/screenshots/noise.png" alt="Noise" width="150"> | <img src="docs/screenshots/camera.png" alt="Camera" width="150"> | <img src="docs/screenshots/games.png" alt="Games" width="150"> | <img src="docs/screenshots/settings.png" alt="Settings" width="150"> | <img src="docs/screenshots/display.png" alt="Display" width="150"> |
 
 ## Features
 

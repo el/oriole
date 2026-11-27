@@ -1,12 +1,12 @@
 // status.h — the `status` command for the web controller (STATUS {json}: Wi-Fi, clock, assistant, weather, battery,
 // memory) and what the app does when a setting changes (config.h calls cfg_changed). Included from Oriole.ino last.
 
-#define HW_VERSION "1.2"
+#define ORIOLE_VERSION "2.0.0"  // the release (docs/firmware/latest.json says which one the controller offers)
 
 static void status_cmd(const char *) {
   JBuf j;
   j.put("{");
-  j.key("version"), j.str(HW_VERSION);
+  j.key("version"), j.str(ORIOLE_VERSION);
   j.key("uptime"), j.f("%lu", (unsigned long)(millis() / 1000));
   // Wi-Fi
   j.key("wifi"), j.str(NET_NAME[net_state]);

@@ -65,6 +65,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 #screen { width: 300px; height: 300px; border-radius: 50%; background: #000; cursor: pointer; touch-action: none; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; flex-wrap: wrap; }
 .hint { color: var(--dim); font-size: 12px; }
+.fw-bar { height: 8px; margin-top: 10px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+#fw-fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 14px; }
 .kv dt { color: var(--dim); } .kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .log-card { position: sticky; top: 72px; display: flex; flex-direction: column; height: calc(100vh - 96px); min-height: 420px; }
@@ -323,8 +325,13 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card">
       <h2>Watch</h2>
-      <p class="sub">To flash new firmware, use Espressif's web flasher with the .bin from Releases (address 0x0).</p>
-      <div class="actions" style="justify-content:flex-start;margin-top:0">
+      <p class="sub">Update installs the newest Oriole from this site over USB and keeps your settings. The watch restarts when it is done.</p>
+      <dl class="kv"><dt>On the watch</dt><dd id="fw-watch">not connected</dd><dt>Newest</dt><dd id="fw-latest">checking…</dd></dl>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="fw-full"> Fresh install: also erase all settings (Wi-Fi, keys, pairing, scores)</label>
+      <div class="fw-bar" id="fw-bar" hidden><div id="fw-fill"></div></div>
+      <p class="hint" id="fw-msg"></p>
+      <div class="actions" style="justify-content:flex-start">
+        <button class="primary" id="btn-update">Update firmware</button>
         <button data-cmd="reboot">Restart watch</button>
         <button id="btn-theme">Theme</button>
       </div>
@@ -367,7 +374,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-let port = null, reader = null, writer = null, pollTimer = null, cfg = {}, lastStatus = null;
+let port = null, reader = null, writer = null, pollTimer = null, cfg = {}, lastStatus = null, fwLatest = null;
 const logLines = [];          // {text, cls}
 const MAX_LOG = 5000;
 const PROTO = /^(CFG|STATUS|SCAN|OK|ERR) /;
@@ -593,6 +600,7 @@ function setConnected(on) {
   setChip('#chip-conn', on ? 'ok' : '', on ? 'Connected' : 'Not connected');
   $('#banner').style.display = on ? 'none' : '';
   if (!on) {
+    lastStatus = null, showFw();
     setChip('#chip-wifi', '', 'Wi-Fi'); setChip('#chip-ai', '', 'Assistant');
     $('#status').innerHTML = '<dt>Watch</dt><dd>not connected</dd>';
   }
@@ -604,7 +612,7 @@ function fmtAge(s) {
   return `${(s / 3600).toFixed(1)} h ago`;
 }
 function showStatus(s) {
-  lastStatus = s;
+  lastStatus = s, showFw();
   const wifiText = { off: 'Wi-Fi off', connecting: 'Wi-Fi connecting', connected: 'Wi-Fi on', failed: 'Wi-Fi failed', no_ssid: 'No Wi-Fi set' }[s.wifi] || s.wifi;
   setChip('#chip-wifi', { connected: 'ok', connecting: 'info', failed: 'err', no_ssid: 'warn' }[s.wifi] || '', wifiText);
   const aiCls = { listening: 'info', thinking: 'info', speaking: 'ok', connecting: 'info', error: 'err' }[s.ai] || '';
@@ -698,6 +706,61 @@ $('#cmdline').onkeydown = e => {
   else if (e.key === 'ArrowDown') { hIdx = Math.min(cmdHistory.length, hIdx + 1); $('#cmdline').value = cmdHistory[hIdx] || ''; }
 };
 $('#btn-connect').onclick = () => (port ? disconnect() : connect());
+
+// ---------- Firmware update ----------
+// The newest release sits next to this page (../firmware/latest.json and its .bin files: the same site, so the browser
+// may read them; GitHub's release downloads it may not). esptool.js is Espressif's esptool-js 0.7.1 (Apache 2.0): it
+// puts the watch in its bootloader over the same USB port and writes the app at 0x10000 (settings kept), or the full
+// image at 0x0 (a fresh install: settings erased)
+function showFw() {
+  $('#fw-latest').textContent = fwLatest ? `Oriole ${fwLatest.version}` : 'not available here (open this page from el.github.io/oriole)';
+  $('#fw-watch').textContent = lastStatus ? `Oriole ${lastStatus.version}` + (fwLatest && lastStatus.version === fwLatest.version ? ' (up to date)' : '')
+    : port ? '…' : 'not connected';
+}
+fetch('../firmware/latest.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).then(j => { fwLatest = j; showFw(); })
+  .catch(() => showFw());
+async function sha256(data) {
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+$('#btn-update').onclick = async () => {
+  if (!('serial' in navigator)) return toast('This browser cannot talk to USB devices. Use Chrome or Edge on a computer.');
+  if (!fwLatest) return toast('No firmware here: open this page from el.github.io/oriole');
+  const full = $('#fw-full').checked;
+  if (full && !confirm('A fresh install erases every setting on the watch: Wi-Fi, the Gemini key, the iPhone pairing and more. Continue?')) return;
+  const btn = $('#btn-update'), msg = t => { $('#fw-msg').textContent = t; addLog('update: ' + t, 'n'); };
+  btn.disabled = true;
+  let transport = null;
+  try {
+    msg(`Downloading Oriole ${fwLatest.version}…`);
+    const name = full ? fwLatest.full : fwLatest.app;
+    const r = await fetch('../firmware/' + name, { cache: 'no-store' });
+    if (!r.ok) throw new Error('download failed (' + r.status + ')');
+    const data = new Uint8Array(await r.arrayBuffer());
+    if (await sha256(data) !== fwLatest.sha256[full ? 'full' : 'app']) throw new Error('the download is damaged');
+    let p = port;
+    if (p) await disconnect();  // the update needs the port to itself
+    else p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    const { ESPLoader, Transport } = await import('./esptool.js');
+    transport = new Transport(p, false);
+    const quiet = { clean() {}, writeLine: l => addLog(l, ''), write: l => addLog(l, '') };
+    const loader = new ESPLoader({ transport, baudrate: 921600, terminal: quiet });
+    msg('Starting the watch\'s bootloader…');
+    await loader.main();
+    msg('Writing… keep the watch plugged in.');
+    $('#fw-bar').hidden = false, $('#fw-fill').style.width = '0';
+    await loader.writeFlash({
+      fileArray: [{ data, address: full ? 0 : 0x10000 }], flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep',
+      eraseAll: false, compress: true, reportProgress: (i, w, t) => { $('#fw-fill').style.width = (100 * w / t).toFixed(1) + '%'; },
+    });
+    await loader.after('hard_reset');
+    msg(`Done: Oriole ${fwLatest.version} is installed. The watch restarts; press Connect watch again in a few seconds.`);
+  } catch (e) {
+    msg('Update failed: ' + (e.message || e) + '. Try again; if the watch does not show up, hold BOOT while plugging it in.');
+  } finally {
+    try { await transport?.disconnect(); } catch (e) {}
+    btn.disabled = false;
+  }
+};
 if (!('serial' in navigator)) {
   $('#banner').innerHTML = '<b>This browser cannot talk to USB devices.</b> Open this page in Chrome or Edge on a computer (Web Serial).';
 }

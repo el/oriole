@@ -74,12 +74,11 @@ also has a live, clickable view of the screen and the watch's log.
 
 ## Setting it up
 
-1. Build and flash the firmware (see [Building](#building)).
-2. Open the web controller at **[el.github.io/oriole](https://el.github.io/oriole/controller/)** in Chrome or Edge on
-   a computer. It is the same page as [`docs/controller/index.html`](docs/controller/index.html), which also works
-   opened from disk.
-3. Connect the watch over USB, click **Connect watch** and choose the *USB JTAG/serial* port. The watch takes the
-   computer's time.
+1. Open the web controller at **[el.github.io/oriole](https://el.github.io/oriole/controller/)** in Chrome or Edge on
+   a computer, and plug the watch in over USB.
+2. **Install Oriole:** in the Watch card, tick **Fresh install** and click **Update firmware**, then pick the
+   *USB JTAG/serial* port. Later updates are the same button without Fresh install, which keeps your settings.
+3. Click **Connect watch** and choose the same port. The watch takes the computer's time.
 4. **Wi-Fi:** scan, pick your network, enter the password and save. The watch supports 2.4 GHz networks only.
 5. **Gemini:** paste a free API key from [Google AI Studio](https://aistudio.google.com/apikey) and save.
 6. **Weather:** enter up to four places, such as "Paris" or "48.85, 2.35", and save.
@@ -107,6 +106,21 @@ Bluetooth pauses for those few seconds. With Bluetooth on, the watch sleeps less
 
 The board has no real-time clock chip. The time comes from the internet, the iPhone or the web controller, and is
 kept while the board has power.
+
+## Installing without the controller
+
+Each [release](https://github.com/el/oriole/releases) has two files:
+
+- `oriole-X.Y.Z-full.bin`: a fresh install, written at **0x0**. It erases the watch's settings.
+- `oriole-X.Y.Z-app.bin`: an update, written at **0x10000**. It keeps the settings.
+
+Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
+
+```bash
+esptool --chip esp32s3 write-flash 0x0 oriole-2.0.0-full.bin
+```
+
+If the board doesn't show up, hold **BOOT** while plugging it in.
 
 ## Building
 
@@ -175,6 +189,7 @@ and Wear OS design guidelines. No firmware or app was decompiled.
 | --- | --- | --- |
 | Google Sans Flex font, rendered into `oriole_assets.cpp` | Google | SIL OFL 1.1 |
 | Font Awesome Free icons, rendered into `oriole_assets.cpp` | Fonticons, Inc. | CC BY 4.0 |
+| [esptool-js](https://github.com/espressif/esptool-js) 0.7.1, bundled as `docs/controller/esptool.js` for firmware updates | Espressif | Apache 2.0 |
 | ES8311 and ES7210 register sequences, board pins and display start-up | Espressif and Waveshare examples | Apache 2.0 |
 | Weather and geocoding | [Open-Meteo](https://open-meteo.com) | data CC BY 4.0 |
 | The assistant | [Gemini API](https://ai.google.dev), with your own key | Gemini API terms |

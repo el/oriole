@@ -2,6 +2,8 @@
 build/
 Oriole/build/
 *.bin
+# ...except the release the web controller installs
+!docs/firmware/*.bin
 *.elf
 *.map
 

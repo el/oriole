@@ -9,6 +9,7 @@
 // in the net task (bt_radio): Wi-Fi comes on only when needed, Bluetooth stops and gives its memory back, then restarts
 // when Wi-Fi is off and the phone reconnects automatically.
 // Included from Oriole.ino after power.h.
+#include <nvs.h>
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -53,8 +54,7 @@ static volatile bool bt_inited;
 static bool bt_held;
 static uint16_t bt_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t bt_addr_type;
-static volatile bool gb_sub;         // Gadgetbridge NUS TX subscribed (Android companion)
-static volatile uint32_t bt_sec_at;  // delayed security_initiate: gives Gadgetbridge time to subscribe without forcing pairing
+static volatile bool gb_sub;  // Gadgetbridge NUS TX subscribed (Android companion)
 
 static const ble_uuid128_t ANCS_SVC =
     BLE_UUID128_INIT(0xD0, 0x00, 0x2D, 0x12, 0x1E, 0x4B, 0x0F, 0xA4, 0x99, 0x4E, 0xCE, 0xB5, 0x31, 0xF4, 0x05, 0x79);
@@ -278,6 +278,8 @@ static int an_svc(uint16_t, const ble_gatt_error *e, const ble_gatt_svc *s, void
   } else if (e->status == BLE_HS_EDONE && !found) {
     if (!gb_sub) bt_state = BT_NO_ANCS;
     LOG("bluetooth: no ANCS (%s)\n", gb_sub ? "Gadgetbridge active" : "Android without Gadgetbridge, or not paired");
+  } else if (e->status != BLE_HS_EDONE) {
+    LOG("bluetooth: ANCS disc err (%d)\n", e->status);
   }
   if (e->status) found = false;
   return 0;
@@ -403,8 +405,9 @@ static bool ams_cmd(uint8_t c) {  // the Music screen's buttons (any task: NimBL
   if (!bt_inited || bt_conn == BLE_HS_CONN_HANDLE_NONE) return false;
   if (bt_peer == BT_PEER_IOS && am_rc) return ble_gattc_write_flat(bt_conn, am_rc, &c, 1, nullptr, nullptr) == 0;
   if (gb_sub) return gb_media_cmd(c);
-  static const uint8_t HID_M[7] = {4, 4, 4, 8, 16, 1, 2};  // play, pause, toggle, next, prev, vol+, vol-
-  return c < 7 ? hid_press(HID_M[c]) : false;
+  if (c == AMS_VOL_UP) return hid_press(1);
+  if (c == AMS_VOL_DOWN) return hid_press(2);
+  return false;
 }
 
 // ---------- Current Time Service (CTS): the clock and the time zone from the iPhone (no Wi-Fi needed) ----------
@@ -509,12 +512,10 @@ static void bas_begin() {
   ble_gattc_disc_svc_by_uuid(bt_conn, &BAS.u, bas_svc, nullptr);
 }
 
-// ---------- Camera & media remote: BLE HID Consumer Control (0x1812) ----------
-// 1-byte input report: bit 0 Vol+ (Camera shutter), bit 1 Vol-, bit 2 Play/Pause, bit 3 Next, bit 4 Previous.
-// Works natively on iPhone and Android (when paired in phone Bluetooth settings).
-static const uint8_t HID_MAP[] = {0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
-                                  0x95, 0x05, 0x09, 0xE9, 0x09, 0xEA, 0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6, 0x81, 0x02,
-                                  0x95, 0x03, 0x81, 0x03, 0xC0};
+// ---------- Camera remote: BLE HID Consumer Control (0x1812, Volume Up / Volume Down) ----------
+// 1-byte input report: bit 0 Vol+ (Camera shutter), bit 1 Vol-. Exact v2.1.0 descriptor.
+static const uint8_t HID_MAP[] = {0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75,
+                                  0x01, 0x95, 0x02, 0x09, 0xE9, 0x09, 0xEA, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03, 0xC0};
 static const uint8_t HID_INFO[] = {0x11, 0x01, 0x00, 0x02};   // HID 1.11, no country, normally connectable
 static const uint8_t HID_REF[] = {0x01, 0x01};                // report 1, input
 static const uint8_t PNP_ID[] = {0x02, 0x3A, 0x30, 0x01, 0x00, 0x01, 0x00};  // USB vendor 0x303A (Espressif)
@@ -788,7 +789,11 @@ static ble_gatt_chr_def NUS_CHRS[] = {
     {(const ble_uuid_t *)&NUS_RX, gb_access, nullptr, nullptr, BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
     {(const ble_uuid_t *)&NUS_TX, gb_access, nullptr, nullptr, BLE_GATT_CHR_F_NOTIFY, 0, &gb_tx_h},
     {}};
-static const ble_gatt_svc_def GATT_SVCS[] = {
+static const ble_gatt_svc_def GATT_SVCS_IOS[] = {
+    {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_HID, nullptr, HID_CHRS},
+    {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_DIS, nullptr, DIS_CHRS},
+    {}};
+static const ble_gatt_svc_def GATT_SVCS_GB[] = {
     {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_HID, nullptr, HID_CHRS},
     {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&U_DIS, nullptr, DIS_CHRS},
     {BLE_GATT_SVC_TYPE_PRIMARY, (const ble_uuid_t *)&NUS_SVC, nullptr, NUS_CHRS},
@@ -822,24 +827,22 @@ static int bt_gap(ble_gap_event *ev, void *) {
       else LOG("bluetooth: connected\n");
       if (have_d && d.sec_state.encrypted) break;
       if (bt_state < BT_CONN || bt_state == BT_PAUSED) bt_state = BT_CONN;
-      if (!cfg.bt_gb) bt_sec_at = millis() + 2500;  // wait briefly: Gadgetbridge subscribes without pairing, iPhone pairs for ANCS
+      if (!cfg.bt_gb) ble_gap_security_initiate(bt_conn);  // iPhone: ANCS needs an encrypted link right away
       break;
     }
     case BLE_GAP_EVENT_DISCONNECT:
       LOG("bluetooth: disconnected (%d)\n", ev->disconnect.reason);
-      bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, am_lost(), hid_ready = false, bas_level = 0, bt_sec_at = 0;
+      bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, am_lost(), hid_ready = false, bas_level = 0;
       gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
       if (bt_state != BT_OFF && bt_state != BT_PAUSED) bt_advertise();  // not while it is being stopped
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
-      bt_sec_at = 0;
       if (ev->enc_change.status) return LOG("bluetooth: pairing failed (%d)\n", ev->enc_change.status), 0;
       bt_conn = ev->enc_change.conn_handle;
       if (!gb_sub) bt_state = BT_SECURE;
       an_ns = an_cp = an_ds = an_ns_cccd = an_ds_cccd = 0, an_busy = false, an_qh = an_qt = 0, an_dh = an_dt;  // UIDs are per connection: no clears carried over
       LOG("bluetooth: encrypted\n");
-      ble_svc_gatt_changed(0x0001, 0xFFFF);  // look at our services again: the camera remote may be new to it
-      ble_gattc_disc_svc_by_uuid(bt_conn, &ANCS_SVC.u, an_svc, nullptr);
+      if (!cfg.bt_gb && !gb_sub) ble_gattc_disc_svc_by_uuid(bt_conn, &ANCS_SVC.u, an_svc, nullptr);
       break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: {  // the phone forgot us and pairs again: drop the old bond
       ble_gap_conn_desc d;
@@ -856,13 +859,13 @@ static int bt_gap(ble_gap_event *ev, void *) {
       break;
     }
     case BLE_GAP_EVENT_SUBSCRIBE:
-      if (ev->subscribe.attr_handle == hid_report_h) {
+      if (hid_report_h && ev->subscribe.attr_handle == hid_report_h) {
         hid_ready = ev->subscribe.cur_notify;
         LOG("bluetooth: HID remote %s\n", hid_ready ? "ready" : "off");
-      } else if (ev->subscribe.attr_handle == gb_tx_h) {
+      } else if (gb_tx_h && ev->subscribe.attr_handle == gb_tx_h) {
         gb_sub = ev->subscribe.cur_notify;
         if (gb_sub) {
-          bt_sec_at = 0, bt_peer = BT_PEER_GB, bt_state = BT_READY, gb_info_at = millis() + 1500;
+          bt_peer = BT_PEER_GB, bt_state = BT_READY, gb_info_at = millis() + 1500;
           portENTER_CRITICAL(&md_mux);
           md.valid = true, md.volume = -1, md_ver++;
           portEXIT_CRITICAL(&md_mux);
@@ -887,9 +890,8 @@ static void bt_advertise() {
   r.name = (const uint8_t *)name, r.name_len = strlen(name), r.name_is_complete = 1;
   if (cfg.bt_gb) {  // Gadgetbridge mode: NUS in adv (25 B), "Bangle.js Oriole" in scan response (18 B)
     f.uuids128 = &NUS_SVC, f.num_uuids128 = 1, f.uuids128_is_complete = 1;
-  } else {          // Default / iPhone mode: ANCS sol in adv (25 B), "Oriole" + NUS in scan response (26 B)
+  } else {          // iPhone mode (exact v2.1.0 adv): ANCS sol in adv (25 B), "Oriole" in scan response (8 B)
     f.sol_uuids128 = &ANCS_SVC, f.sol_num_uuids128 = 1;
-    r.uuids128 = &NUS_SVC, r.num_uuids128 = 1, r.uuids128_is_complete = 1;
   }
   const int e1 = ble_gap_adv_set_fields(&f);
   const int e2 = ble_gap_adv_rsp_set_fields(&r);
@@ -910,18 +912,31 @@ static void bt_host_task(void *) {
   nimble_port_freertos_deinit();
 }
 
+static void bt_nvs_wipe() {  // ble_store_clear() skips RPA/CSFC records in ESP-IDF NimBLE; erase the NVS namespace directly
+  nvs_handle_t h;
+  if (nvs_open("nimble_bond", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_erase_all(h);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+}
+
 static void bt_start() {  // the net task
+  const bool forget = bt_forget_req;
+  if (forget) bt_forget_req = false, bt_nvs_wipe();
   const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   if (nimble_port_init() != ESP_OK) return LOG("bluetooth: could not start\n");
   ble_hs_cfg.sync_cb = bt_on_sync, ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
   ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT, ble_hs_cfg.sm_bonding = 1, ble_hs_cfg.sm_sc = 1;
   ble_hs_cfg.sm_our_key_dist = ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
   ble_svc_gap_init(), ble_svc_gatt_init();
-  if (ble_gatts_count_cfg(GATT_SVCS) || ble_gatts_add_svcs(GATT_SVCS)) LOG("bluetooth: GATT services failed\n");
+  hid_report_h = 0, gb_tx_h = 0;
+  const ble_gatt_svc_def *svcs = cfg.bt_gb ? GATT_SVCS_GB : GATT_SVCS_IOS;
+  if (ble_gatts_count_cfg(svcs) || ble_gatts_add_svcs(svcs)) LOG("bluetooth: GATT services failed\n");
   ble_svc_gap_device_name_set(bt_dev_name());
   ble_svc_gap_device_appearance_set(0x00C0);
   ble_store_config_init();
-  if (bt_forget_req) bt_forget_req = false, ble_store_clear(), LOG("bluetooth: phone forgotten\n");
+  if (forget) ble_store_clear(), LOG("bluetooth: phone forgotten\n");
   nimble_port_freertos_init(bt_host_task);
   bt_inited = true;
   LOG("bluetooth: on as \"%s\" (%u KB of internal memory)\n", bt_dev_name(),
@@ -934,7 +949,7 @@ static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED
   ble_gap_adv_stop();
   nimble_port_stop();
   nimble_port_deinit();
-  bt_inited = false, bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, bt_state = why, bt_sec_at = 0;
+  bt_inited = false, bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, bt_state = why;
   hid_ready = false, bas_level = 0;
   gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
   am_lost();
@@ -961,6 +976,11 @@ static void bt_radio(bool wifi) {
   }
 }
 
+static void bt_forget() {  // the bond goes; the phone must forget "Oriole" too, then pair again
+  bt_forget_req = true;
+  if (net_task_h) xTaskNotifyGive(net_task_h);
+}
+
 static void bt_apply() {  // the bt_on setting changed (cfg_changed, loop): the net task applies it
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
@@ -970,14 +990,7 @@ static void bt_restart() {  // bt_gb toggled: restart advertising with the new n
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
-static void bt_forget() {  // the bond goes; the phone must forget "Oriole" too, then pair again
-  bt_forget_req = true;
-  if (net_task_h) xTaskNotifyGive(net_task_h);
-}
-
 static void bt_poll() {  // from loop(): timeouts, queued clears, battery refresh, Gadgetbridge handshake
-  if (bt_sec_at && bt_conn != BLE_HS_CONN_HANDLE_NONE && !gb_sub && (int32_t)(millis() - bt_sec_at) >= 0)
-    bt_sec_at = 0, ble_gap_security_initiate(bt_conn);
   if (an_busy && millis() - an_busy_at > 4000) an_busy = false, an_len = 0, an_next();
   if (bt_peer == BT_PEER_IOS && !an_busy && an_dh != an_dt) an_next();  // a clear from the device (ANCS)
   if (bt_peer == BT_PEER_GB && gb_sub && an_dh != an_dt) {              // a clear from the device (Gadgetbridge)

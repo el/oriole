@@ -52,7 +52,6 @@ or pick it up.
 | App | What it does |
 | --- | --- |
 | Gemini | the voice assistant and its history |
-| Notifications | the iPhone's notifications, by app |
 | Music | what plays on the iPhone, with controls |
 | Calendar | the next 7 days from a private iCal link, recurring events included |
 | Weather | up to four places from [Open-Meteo](https://open-meteo.com); tap a place for the week, sunrise, sunset and the moon |
@@ -131,7 +130,7 @@ Each [release](https://github.com/el/oriole/releases) has two files:
 Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
 
 ```bash
-esptool --chip esp32s3 write-flash 0x0 oriole-2.0.0-full.bin
+esptool --chip esp32s3 write-flash 0x0 oriole-2.1.0-full.bin
 ```
 
 If the board doesn't show up, hold **BOOT** while plugging it in.
@@ -177,7 +176,7 @@ its command line or any serial terminal.
 | `mic test` | record 3 seconds, play them back and log the level |
 | `wifi scan` | list nearby networks |
 | `weather` | update the weather now |
-| `open N` | open app N in the app list (0 is Gemini, 13 is Settings) |
+| `open N` | open app N in the app list (0 is Gemini, 12 is Settings) |
 | `face`, `back` | go to the clock face, go back |
 | `tap X Y`, `swipe up/down/left/right` | simulate touch |
 | `shot` | send a screenshot |

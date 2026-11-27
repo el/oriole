@@ -31,7 +31,7 @@ static int qs_armed = -1, qs_prev_vol = 60;
 static bool qs_held;  // this press was a long one: no tap when it ends
 static uint32_t qs_note_until;
 static float qs_mid_top, qs_mid_ic, qs_mid_bolt;
-// A long press: the app (APP_SCREENS index, −1 — Settings) and the Settings page to open; Oriole.ino takes it
+// A long press: −3 — Notifications over the face, −1 — Settings (with qs_goto_page), ≥0 — APP_SCREENS index; Oriole.ino takes it
 static volatile int qs_goto_app = -2;
 static const OrioleScreen *qs_goto_page;
 
@@ -74,7 +74,7 @@ static void qs_tap(int i) {
 static void qs_long(int i) {  // its page: Do Not Disturb — the notifications, the rest — their Settings page
   static const OrioleScreen *const PAGE[QS_N] = {nullptr,  &SOUND_SCREEN, &WATCHFACE_SCREEN,
                                                &DISPLAY_SCREEN, &BT_SCREEN, &DISPLAY_SCREEN};
-  qs_goto_page = PAGE[i], qs_goto_app = i == QS_DND ? 1 : -1;
+  qs_goto_page = PAGE[i], qs_goto_app = i == QS_DND ? -3 : -1;
   oriole_finger_claim(&qs);  // still held: not the face's long press (its style picker) once this closes
   oriole_nav_back();
 }

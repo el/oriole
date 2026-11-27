@@ -517,43 +517,24 @@ static void nt_clear_app(const char *app) {  // every notification of the app (a
   LOG("notifications: cleared %s\n", app ? app : "all");
 }
 
-// From the face (NOTIF_FACE_SCREEN, below) the lists are steps of one screen: nothing stacks on a screen over the face
-static bool nf_on;  // that screen is the one up: a tap steps there instead of opening a screen
+// Notifications (swipe down from the face's top edge, panels.h): the lists are steps of one screen over the face
 static int nf_step;  // 0 — the apps, 1 — one app, 2 — a message
 
 static void na_tap(int k) {
   if (k < nta_n) {
     ntx.open = nt_at(ntx.copy, ntx.ring[k]), nt_show(ntx.open);
-    if (!nf_on) return (void)oriole_nav_open(HIST_DETAIL_SCREEN);
     return oriole_list_reset(hd_list), (void)(nf_step = 2);
   }
-  if (nta_n) nt_clear_app(ntx.open_app), nf_on ? (void)(nf_step = 0) : oriole_nav_back();
+  if (nta_n) nt_clear_app(ntx.open_app), nf_step = 0;
 }
-static const OrioleScreen NOTIF_APP_SCREEN = {[] { na_snapshot(), cl_enter(na_list); },
-                                            [](float dt) {
-                                              if (nt_ver != ntx_seen) nt_snapshot();
-                                              if (ntx_seen != nta_seen) na_snapshot();
-                                              cl_update(na_list, dt);
-                                            },
-                                            [](const OrioleView &v) { cl_layout(na_list, v); }, [] { cl_draw(na_list); },
-                                            false, ORIOLE_HOME_BOTH};
 
 static void nt_tap(int g) {
   if (!ntx_n) return;
   if (g == ntx_n) return nt_clear_app(nullptr);
   strlcpy(ntx.open_app, ntx.app[g], sizeof(ntx.open_app));
   na_list.head = ntx.open_app, na_list.mid_head = oriole_text_mid(t_title, ntx.open_app);
-  if (!nf_on) return (void)oriole_nav_open(NOTIF_APP_SCREEN);
   na_snapshot(), cl_enter(na_list), nf_step = 1;
 }
-
-static const OrioleScreen NOTIF_SCREEN = {[] { nf_on = false, nt_unread = 0, nt_snapshot(), cl_enter(nt_list); },  // read
-                                        [](float dt) {
-                                          if (nt_ver != ntx_seen || bt_state != ntx_bt) nt_snapshot();
-                                          cl_update(nt_list, dt);
-                                        },
-                                        [](const OrioleView &v) { cl_layout(nt_list, v); }, [] { cl_draw(nt_list); },
-                                        false, ORIOLE_HOME_BOTH};
 
 // Over the face (swipe down from its top edge, panels.h): the apps, one app, a message — swipe right: a step back
 // (from the apps: to the face), or up from the bottom edge: to the face
@@ -572,7 +553,7 @@ static void nf_layout(const OrioleView &v) {
   cl_layout(nt_list, nf_step == 0 ? v : hid), cl_layout(na_list, nf_step == 1 ? v : hid);
   HIST_DETAIL_SCREEN.layout(nf_step == 2 ? v : hid);
 }
-static const OrioleScreen NOTIF_FACE_SCREEN = {[] { nf_on = true, nf_step = 0, nt_unread = 0, nt_snapshot(), cl_enter(nt_list); },
+static const OrioleScreen NOTIF_FACE_SCREEN = {[] { nf_step = 0, nt_unread = 0, nt_snapshot(), cl_enter(nt_list); },
                                              nf_update, nf_layout,
                                              [] { nf_step == 0 ? cl_draw(nt_list) : nf_step == 1 ? cl_draw(na_list)
                                                                                                  : HIST_DETAIL_SCREEN.draw(); }};

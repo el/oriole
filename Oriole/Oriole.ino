@@ -21,8 +21,8 @@
 // What comes from where (lib/Oriole, docs/oriole.md): the list — oriole_list_*, transitions — oriole_nav_*, arcs — HI_ARC, the
 // time along the arc — oriole_text_arc, sound and the microphones — oriole_audio_*, oriole_mic_*. Only what changed goes to
 // the display: at rest no frames are drawn at all.
-// Commands: face / face off (the face / the gallery), open N (0 Gemini, 1 Notifications, 2 Music, 3 Calendar, 4 Weather, 5 World clock, 6 Home,
-// 7 Camera, 8 Timer, 9 Stopwatch, 10 Level, 11 Noise, 12 Games, 13 Settings), back, tap/press/
+// Commands: face / face off (the face / the gallery), open N (0 Gemini, 1 Music, 2 Calendar, 3 Weather, 4 World clock, 5 Home,
+// 6 Camera, 7 Timer, 8 Stopwatch, 9 Level, 10 Noise, 11 Games, 12 Settings), back, tap/press/
 // swipe/drag/fling (an artificial finger); the controller's: cfg, set, status, time, wifi, weather, ai, ask, mic test,
 // reboot; instruments — trace, rec, shot, prof, sys, log.
 #pragma GCC optimize("O3", "fast-math")
@@ -80,7 +80,6 @@ static const char IC_GEMINI[] = "gemini", IC_LEVEL[] = "level", IC_GAMES[] = "ga
 static const char IC_CAL[] = "calendar", IC_HOME[] = "home", IC_CAM[] = "camera";
 static const Entry ENTRIES[] = {  // in the order of APP_SCREENS (below the includes)
     {"Gemini", "hold BOOT to talk", IC_GEMINI, 0xA8C7FA},
-    {"Notifications", "from your iPhone", "\uf0f3", 0x8AB4F8},
     {"Music", "what plays on your iPhone", "\uf001", 0xF28B82},
     {"Calendar", "the next 7 days", IC_CAL, 0x8AB4F8},
     {"Weather", "now and hourly", "\uf185", 0xFFB030},
@@ -327,8 +326,8 @@ static void menu_build() {
 // нижних 70), остальное — прокрутка списка; Assistant — оба; сама галерея — только вниз от верхнего края
 static const OrioleScreen MENU = {menu_enter, menu_update, menu_layout, menu_draw};
 static const OrioleScreen *const APP_SCREENS[N_ENTRIES] = {
-    &ASSISTANT,    &NOTIF_SCREEN,  &MUSIC_SCREEN,     &CALENDAR_SCREEN, &WEATHER,      &WORLD_SCREEN, &HOME_SCREEN,
-    &CAMERA_SCREEN, &TIMER_SCREEN, &STOPWATCH_SCREEN, &LEVEL_SCREEN,    &NOISE_SCREEN, &GAMES_SCREEN, &SETTINGS};
+    &ASSISTANT,     &MUSIC_SCREEN,     &CALENDAR_SCREEN, &WEATHER,      &WORLD_SCREEN, &HOME_SCREEN,
+    &CAMERA_SCREEN, &TIMER_SCREEN,     &STOPWATCH_SCREEN, &LEVEL_SCREEN, &NOISE_SCREEN, &GAMES_SCREEN, &SETTINGS};
 static const OrioleScreen FACE = {nullptr, face_update, [](const OrioleView &v) { face_layout(v), face_pick_layout(v); },
                                 face_draw};
 
@@ -344,8 +343,10 @@ static void update(float dt) {
   display_tick(dt);     // яркость (плавно) и блокировка — где бы ни были
   if (pw_mode == PW_AOD) return power_layout();  // Always On: только тусклые дата и часы
   if (cmd_open >= 0) open_req = cmd_open, cmd_open = -1;
-  // A long press in Quick settings (panels.h): it closes; then the gallery, its app (Settings), then the page
-  if (qs_goto_app > -2) {
+  // A long press in Quick settings (panels.h): it closes; then Notifications over the face, or Settings and its page
+  if (qs_goto_app == -3) {
+    if (oriole_nav_on_face()) oriole_nav_face_open(NOTIF_FACE_SCREEN, ORIOLE_FX_ZOOM, CX, 40, 240, 80), qs_goto_app = -2;
+  } else if (qs_goto_app > -2) {
     if (oriole_nav_on_face() && !oriole_nav_at_home()) oriole_nav_to_face(false);
     if (oriole_nav_at_home()) {
       int app = qs_goto_app;

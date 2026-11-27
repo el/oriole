@@ -25,6 +25,7 @@ struct Cfg {
   char cities[160], tz[64];
   bool fahrenheit, clock24;
   int face_style, face_color;
+  char face_dials[16], tiles[64];        // face.h: Modular/Utility dials ("0,1,2"); panels.h: tile order
   bool bt_on, bt_gb;
   int night;
   char cal_url[300];                     // calendar.h
@@ -83,19 +84,21 @@ static const CfgField CFG_FIELDS[] = {
     {"wx_every", CF_INT, &cfg.wx_every, 10, 360, false, "30"},
     {"tz", CF_STR, cfg.tz, sizeof(cfg.tz), 0, false, ""},
     {"clock24", CF_BOOL, &cfg.clock24, 0, 0, false, "0"},
-    {"face_style", CF_INT, &cfg.face_style, 0, 9, false, "0"},  // face.h: FACE_STYLE
-    {"face_color", CF_INT, &cfg.face_color, 0, 4, false, "0"},  // face.h: FACE_COLOR
+    {"face_style", CF_INT, &cfg.face_style, 0, 10, false, "0"},  // face.h: FACE_STYLE (0..10 including Photo)
+    {"face_color", CF_INT, &cfg.face_color, 0, 4, false, "0"},   // face.h: FACE_COLOR
+    {"face_dials", CF_STR, cfg.face_dials, sizeof(cfg.face_dials), 0, false, "0,1,2"},  // Modular/Utility complications
+    {"tiles", CF_STR, cfg.tiles, sizeof(cfg.tiles), 0, false, "weather,event,music,timer,home"},  // panels.h order
     {"bt_on", CF_BOOL, &cfg.bt_on, 0, 0, false, "1"},            // ancs.h: phone link over BLE
     {"bt_gb", CF_BOOL, &cfg.bt_gb, 0, 0, false, "0"},            // ancs.h: advertise as "Bangle.js Oriole" for Gadgetbridge
-    {"night", CF_INT, &cfg.night, 0, 3, false, "0"},
+    {"night", CF_INT, &cfg.night, 0, 3, false, "0"},             // face.h: night mode (0 off, 1 22-7, 2 23-6, 3 always)
     {"cal_url", CF_STR, cfg.cal_url, sizeof(cfg.cal_url), 0, true, ""},     // calendar.h: a private iCal link
     {"ha_url", CF_STR, cfg.ha_url, sizeof(cfg.ha_url), 0, false, ""},       // home.h: Home Assistant
     {"ha_token", CF_STR, cfg.ha_token, sizeof(cfg.ha_token), 0, true, ""},
-    {"ha_items", CF_STR, cfg.ha_items, sizeof(cfg.ha_items), 0, false, ""},             // face.h: night mode (0 off, 1 22-7, 2 23-6, 3 always)
+    {"ha_items", CF_STR, cfg.ha_items, sizeof(cfg.ha_items), 0, false, ""},
     {"net_idle", CF_INT, &cfg.net_idle, 10, 3600, false, "60"},
 };
 #define CFG_N (int)(sizeof(CFG_FIELDS) / sizeof(CFG_FIELDS[0]))
-static_assert(sizeof(CFG_FIELDS) / sizeof(CFG_FIELDS[0]) <= 32, "cfg_ui_dirty: a bit per field");
+static_assert(sizeof(CFG_FIELDS) / sizeof(CFG_FIELDS[0]) <= 64, "cfg_ui_dirty: a bit per field");
 
 static void cfg_apply(const CfgField &f, const char *v) {  // the value into its field (no saving)
   if (f.type == CF_STR) strlcpy((char *)f.p, v, f.size_or_min);
@@ -167,11 +170,11 @@ struct JBuf {
   }
 };
 
-static void cfg_json(JBuf &j) {
+static void cfg_json(JBuf &j, bool include_secrets = false) {
   CfgLock l;
   j.put("{");
   for (const CfgField &f : CFG_FIELDS) {
-    if (f.type == CF_STR && f.secret) {  // a secret: whether it is set, and for the key its last 4 characters
+    if (!include_secrets && f.type == CF_STR && f.secret) {  // a secret: whether it is set, and for the key its last 4 characters
       const char *s = (const char *)f.p;
       char k[24];
       snprintf(k, sizeof(k), "%s_set", f.name);
@@ -236,7 +239,7 @@ static void cmd_set(const char *args) {
 
 // From the watch's own screens (the frame task): the value at once, in flash from loop() 0.6 s after the last change
 // (cfg_ui_poll; a drag on a slider is one write, and a flash write never lands in the middle of a frame)
-static volatile uint32_t cfg_ui_dirty;  // a bit per CFG_FIELDS index
+static volatile uint64_t cfg_ui_dirty;  // a bit per CFG_FIELDS index
 static volatile uint32_t cfg_ui_at;
 
 static void cfg_ui_set(const char *name, int v) {  // CF_INT or CF_BOOL
@@ -248,7 +251,7 @@ static void cfg_ui_set(const char *name, int v) {  // CF_INT or CF_BOOL
       if (f.type == CF_BOOL) *(bool *)f.p = v != 0;
       else if (f.type == CF_INT) *(int *)f.p = constrain(v, f.size_or_min, f.max);
     }
-    __atomic_or_fetch(&cfg_ui_dirty, 1u << i, __ATOMIC_RELAXED), cfg_ui_at = millis();
+    __atomic_or_fetch(&cfg_ui_dirty, 1ull << i, __ATOMIC_RELAXED), cfg_ui_at = millis();
     return;
   }
 }
@@ -261,23 +264,23 @@ static void cfg_ui_set_str(const char *name, const char *v) {  // CF_STR (not se
       CfgLock l;
       strlcpy((char *)f.p, v, f.size_or_min);
     }
-    __atomic_or_fetch(&cfg_ui_dirty, 1u << i, __ATOMIC_RELAXED), cfg_ui_at = millis();
+    __atomic_or_fetch(&cfg_ui_dirty, 1ull << i, __ATOMIC_RELAXED), cfg_ui_at = millis();
     return;
   }
 }
 
 static void cfg_ui_poll(bool now = false) {  // from loop(); now — at once (before a restart)
   if (!cfg_ui_dirty || (!now && millis() - cfg_ui_at < 600)) return;
-  const uint32_t d = __atomic_exchange_n(&cfg_ui_dirty, 0, __ATOMIC_RELAXED);
+  const uint64_t d = __atomic_exchange_n(&cfg_ui_dirty, 0, __ATOMIC_RELAXED);
   for (int i = 0; i < CFG_N; i++)
-    if (d & 1u << i) cfg_save(CFG_FIELDS[i]);
+    if (d & 1ull << i) cfg_save(CFG_FIELDS[i]);
 }
 
 static void config_commands() {
-  oriole_command("cfg", [](const char *) {
+  oriole_command("cfg", [](const char *a) {
     JBuf j;
-    cfg_json(j);
-    j.line("CFG");
+    if (!strcmp(a, "export")) cfg_json(j, true), j.line("EXPORT");
+    else cfg_json(j, false), j.line("CFG");
   });
   oriole_command("set", cmd_set);
   oriole_command("reboot", [](const char *) {

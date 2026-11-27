@@ -973,8 +973,201 @@ static void face_open_music(float y) {
   oriole_nav_face_open(MUSIC_SCREEN, ORIOLE_FX_FADE, CX, y, 300, 40);
 }
 
+static bool face_next_event_dial(char *val, size_t vn, char *lab, size_t ln) {
+  if (!oriole_clock_valid()) return strlcpy(val, "--", vn), strlcpy(lab, "Event", ln), false;
+  const int64_t now = time(nullptr);
+  bool found = false, allday = false, ongoing = false;
+  int64_t start = 0;
+  portENTER_CRITICAL(&cal_mux);
+  for (int i = 0; i < cal.n; i++) {
+    if (cal.e[i].end > now) {
+      found = true, start = cal.e[i].start, allday = cal.e[i].allday, ongoing = start <= now;
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&cal_mux);
+  if (!found) return strlcpy(val, "Free", vn), strlcpy(lab, "Event", ln), false;
+  if (allday) return strlcpy(val, "Day", vn), strlcpy(lab, "Event", ln), true;
+  const time_t t = (time_t)start;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  if (cfg.clock24) snprintf(val, vn, "%d:%02d", tm.tm_hour, tm.tm_min);
+  else snprintf(val, vn, "%d:%02d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12, tm.tm_min);
+  strlcpy(lab, ongoing ? "Now" : "Event", ln);
+  return true;
+}
+
+// ---------- Full-screen overlays: Incoming Call (Answer / Decline) & Find Oriole ----------
+struct CallOverlayUi {
+  OrioleItem bg, pulse, ring, av, av_ic, head, name, num;
+  OrioleItem btn[2], btn_ic[2], btn_x[2], btn_lab[2];
+  Press p[2];
+  char name_s[64], num_s[64];
+};
+static CallOverlayUi &cl_ui = psram_new<CallOverlayUi>();
+static uint32_t cl_seen = ~0u, fm_seen = ~0u;
+static bool cl_active, cl_muted;
+static int cl_armed = -1;
+static float cl_phase;
+
+struct FindOverlayUi {
+  OrioleItem bg, pulse, ring, disc, ic, head, sub;
+  Button stop_btn;
+};
+static FindOverlayUi &fm_ui = psram_new<FindOverlayUi>();
+
+static void call_tick() {  // every frame, before power_tick: wake screen & play ringtone / find-me alert
+  if (call_ver != cl_seen) {
+    cl_seen = call_ver;
+    bool act;
+    char nm[64], nu[64];
+    portENTER_CRITICAL(&nt_mux);
+    act = call_st.active;
+    strlcpy(nm, call_st.name, sizeof(nm)), strlcpy(nu, call_st.number, sizeof(nu));
+    portEXIT_CRITICAL(&nt_mux);
+    if (act && !cl_active) {
+      cl_muted = false, pw_cmd_wake = true;
+      fit_text(cl_ui.name_s, sizeof(cl_ui.name_s), t_title, nm[0] ? nm : "Incoming call", 350);
+      fit_text(cl_ui.num_s, sizeof(cl_ui.num_s), t20, nu, 330);
+    } else if (!act && cl_active && ai_chime_mode == 3) {
+      ai_chime_until = millis();
+    }
+    cl_active = act;
+  }
+  if (find_me_ver != fm_seen) {
+    fm_seen = find_me_ver;
+    if (find_me_on) pw_cmd_wake = true;
+    else if (ai_chime_mode == 4) ai_chime_until = millis();
+  }
+  if (cl_active) {
+    pw_active_us = esp_timer_get_time();  // keep screen awake while ringing
+    if (!cl_muted && !dnd_on && (int32_t)(millis() + 300 - ai_chime_until) >= 0)
+      ai_chime_mode = 3, ai_chime_until = millis() + 2400;
+  } else if (find_me_on) {
+    pw_active_us = esp_timer_get_time();
+    if ((int32_t)(millis() + 300 - ai_chime_until) >= 0)
+      ai_chime_mode = 4, ai_chime_until = millis() + 1400;
+  }
+}
+
+static void call_overlay_update(float dt) {
+  if (!cl_active && !find_me_on) return;
+  cl_phase += dt;
+  OrioleFinger &f = oriole_finger;
+  if (cl_active) {
+    static const float BX[2] = {CX - 86, CX + 86}, BY = 336, BTN_R = 48;
+    if (f.pressed) {
+      oriole_finger_claim(&cl_ui);
+      cl_armed = -1;
+      for (int i = 0; i < 2; i++)
+        if (hypotf(f.x0 - BX[i], f.y0 - BY) < BTN_R + 14) cl_armed = i;
+    }
+    if (f.dragging) cl_armed = -1;
+    if (f.tap && f.owner == &cl_ui) {
+      if (cl_armed == 0) call_respond(false), ai_chime_until = millis();
+      else if (cl_armed == 1) call_respond(true), ai_chime_until = millis();
+      else cl_muted = true, ai_chime_until = millis();  // tap outside buttons silences ringtone
+    }
+    for (int i = 0; i < 2; i++) press_update(cl_ui.p[i], i == cl_armed && f.down, dt);
+    if (!f.down) cl_armed = -1;
+    return;
+  }
+  // Find Oriole alert overlay
+  fm_ui.stop_btn.x = CX, fm_ui.stop_btn.y = 368, fm_ui.stop_btn.w = 220, fm_ui.stop_btn.h = 74, fm_ui.stop_btn.primary = true;
+  const bool hit = btn_update(fm_ui.stop_btn, dt, true);
+  if (f.pressed && !f.owner) oriole_finger_claim(&fm_ui);
+  if (hit || (f.tap && f.owner == &fm_ui)) {
+    find_me_on = false, find_me_ver++;
+    if (ai_chime_mode == 4) ai_chime_until = millis();
+  }
+}
+
+static void call_overlay_layout() {
+  const float ca = cl_active ? 1 : 0;
+  const float p0 = fmodf(cl_phase * 0.9f, 1.0f);
+  cl_ui.bg.kind = HI_CIRCLE, cl_ui.bg.x = cl_ui.bg.y = CX, cl_ui.bg.r = CX + 2, cl_ui.bg.scale = 1;
+  cl_ui.bg.color = 0x0A0B0E, cl_ui.bg.alpha = ca, cl_ui.bg.on_black = true;
+  oriole_item_commit(cl_ui.bg);
+  cl_ui.pulse.kind = HI_RING, cl_ui.pulse.x = CX, cl_ui.pulse.y = 104, cl_ui.pulse.r = 34 + 34 * p0, cl_ui.pulse.w = 3;
+  cl_ui.pulse.v = 1, cl_ui.pulse.scale = 1, cl_ui.pulse.color = cl_ui.pulse.color2 = 0x81C995;
+  cl_ui.pulse.alpha = ca * (1 - p0) * 0.85f, cl_ui.pulse.on_black = false;
+  oriole_item_commit(cl_ui.pulse);
+  cl_ui.av.kind = HI_CIRCLE, cl_ui.av.x = CX, cl_ui.av.y = 104, cl_ui.av.r = 34, cl_ui.av.scale = 1;
+  cl_ui.av.color = 0x203528, cl_ui.av.alpha = ca, cl_ui.av.on_black = true;
+  oriole_item_commit(cl_ui.av);
+  text_mid(cl_ui.av_ic, ic24, "\uf095", cl_mid_icon, CX, 104, 1, 0x81C995, ca, &cl_ui.av);
+  oriole_item_commit(cl_ui.av_ic);
+  text_mid(cl_ui.head, t20, cl_muted ? "Incoming call (silenced)" : "Incoming call", ap_mid_t20, CX, 166, 1, DIM, ca, &cl_ui.bg);
+  text_mid(cl_ui.name, t_title, cl_ui.name_s, ap_mid_head, CX, 212, 1, TEXT, ca, &cl_ui.bg);
+  text_mid(cl_ui.num, t20, cl_ui.num_s, ap_mid_t20, CX, 254, 1, DIM, ca && cl_ui.num_s[0] ? 1 : 0, &cl_ui.bg);
+  oriole_item_commit(cl_ui.head), oriole_item_commit(cl_ui.name), oriole_item_commit(cl_ui.num);
+  static const float BX[2] = {CX - 86, CX + 86}, BY = 336;
+  static const uint32_t BC[2] = {0xF28B82, 0x81C995};
+  static const char *const BL[2] = {"Decline", "Answer"};
+  for (int i = 0; i < 2; i++) {
+    const float s = 1 - 0.1f * oriole_clamp01(cl_ui.p[i].s.x);
+    OrioleItem &b = cl_ui.btn[i];
+    b.kind = HI_CIRCLE, b.x = BX[i], b.y = BY, b.r = 46, b.scale = s, b.color = BC[i], b.alpha = ca, b.on_black = true;
+    oriole_item_commit(b);
+    text_mid(cl_ui.btn_ic[i], ic24, i ? "\uf095" : "", cl_mid_icon, BX[i], BY, s, 0x131416, i ? ca : 0, &b);
+    oriole_item_commit(cl_ui.btn_ic[i]);
+    text_mid(cl_ui.btn_lab[i], t20, BL[i], ap_mid_t20, BX[i], BY + 64, 1, DIM, ca, &cl_ui.bg);
+    oriole_item_commit(cl_ui.btn_lab[i]);
+  }
+  for (int k = 0; k < 2; k++) {  // red Decline X icon
+    const float s = 1 - 0.1f * oriole_clamp01(cl_ui.p[0].s.x), d = 12 * s;
+    OrioleItem &l = cl_ui.btn_x[k];
+    l.kind = HI_LINE, l.x = BX[0] - d, l.y = BY + (k ? d : -d), l.w = BX[0] + d, l.h = BY + (k ? -d : d);
+    l.r = 2.6f * s, l.scale = 1, l.color = 0x131416, l.alpha = ca, l.on_black = false;
+    oriole_item_commit(l);
+  }
+  // Find Oriole overlay (shown when no call is active)
+  const float fa = !cl_active && find_me_on ? 1 : 0;
+  fm_ui.bg.kind = HI_CIRCLE, fm_ui.bg.x = fm_ui.bg.y = CX, fm_ui.bg.r = CX + 2, fm_ui.bg.scale = 1;
+  fm_ui.bg.color = 0x0A0B0E, fm_ui.bg.alpha = fa, fm_ui.bg.on_black = true;
+  oriole_item_commit(fm_ui.bg);
+  fm_ui.pulse.kind = HI_RING, fm_ui.pulse.x = CX, fm_ui.pulse.y = 148, fm_ui.pulse.r = 46 + 44 * p0, fm_ui.pulse.w = 4;
+  fm_ui.pulse.v = 1, fm_ui.pulse.scale = 1, fm_ui.pulse.color = fm_ui.pulse.color2 = 0x8AB4F8;
+  fm_ui.pulse.alpha = fa * (1 - p0), fm_ui.pulse.on_black = false;
+  oriole_item_commit(fm_ui.pulse);
+  fm_ui.disc.kind = HI_CIRCLE, fm_ui.disc.x = CX, fm_ui.disc.y = 148, fm_ui.disc.r = 44, fm_ui.disc.scale = 1;
+  fm_ui.disc.color = 0x8AB4F8, fm_ui.disc.alpha = fa, fm_ui.disc.on_black = true;
+  oriole_item_commit(fm_ui.disc);
+  text_mid(fm_ui.ic, ic24, "\uf0f3", cl_mid_icon, CX, 148, 1.25f, 0x0B2A5C, fa, &fm_ui.disc);
+  oriole_item_commit(fm_ui.ic);
+  text_mid(fm_ui.head, t_title, "Find Oriole", ap_mid_head, CX, 236, 1, TEXT, fa, &fm_ui.bg);
+  text_mid(fm_ui.sub, t20, "Your phone is ringing this device", ap_mid_t20, CX, 282, 1, DIM, fa, &fm_ui.bg);
+  oriole_item_commit(fm_ui.head), oriole_item_commit(fm_ui.sub);
+  const OrioleView id;
+  btn_layout(fm_ui.stop_btn, "I'm here", id, fa);
+}
+
+static void call_overlay_draw() {
+  if (cl_ui.bg.shown) {
+    oriole_item_draw(cl_ui.bg), oriole_item_draw(cl_ui.pulse), oriole_item_draw(cl_ui.av), oriole_item_draw(cl_ui.av_ic);
+    oriole_item_draw(cl_ui.head), oriole_item_draw(cl_ui.name), oriole_item_draw(cl_ui.num);
+    for (int i = 0; i < 2; i++) oriole_item_draw(cl_ui.btn[i]), oriole_item_draw(cl_ui.btn_ic[i]), oriole_item_draw(cl_ui.btn_lab[i]);
+    for (auto &l : cl_ui.btn_x) oriole_item_draw(l);
+  }
+  if (fm_ui.bg.shown) {
+    oriole_item_draw(fm_ui.bg), oriole_item_draw(fm_ui.pulse), oriole_item_draw(fm_ui.disc), oriole_item_draw(fm_ui.ic);
+    oriole_item_draw(fm_ui.head), oriole_item_draw(fm_ui.sub);
+    btn_draw(fm_ui.stop_btn);
+  }
+}
+
 // ---------- Build ----------
 static void apps_build() {
+  fm_ui.stop_btn = {CX, 368, 220, 74, true};
+  oriole_command("call", [](const char *a) {
+    if (!strcmp(a, "end") || !strcmp(a, "off")) call_set(false, 0, BT_PEER_NONE, "", ""), Serial.println("OK call end");
+    else call_set(true, 0xCA11, BT_PEER_NONE, *a ? a : "Alex Rivera", "+1 (555) 014-8920"), Serial.println("OK call");
+  });
+  oriole_command("find", [](const char *a) {
+    const bool on = strcmp(a, "off") != 0 && strcmp(a, "0") != 0;
+    find_me_on = on, find_me_ver++;
+    Serial.printf("OK find %s\n", on ? "on" : "off");
+  });
   ap_mid_head = oriole_text_mid(t_title, "Timer");
   ap_mid_big = oriole_text_mid(f_time, "0123456789");
   ap_mid_t20 = oriole_text_mid(t20, "Rings at 0123456789");

@@ -43,6 +43,21 @@ static volatile uint32_t nt_new_ver;   // bumped by a notification worth a banne
 static volatile int nt_unread;         // such ones since the Notifications screen was opened (the face's dot)
 static Notif &nt_banner = psram_new<Notif>();  // that notification (under nt_mux)
 
+// Active incoming call (iOS ANCS cat==1 or Android Gadgetbridge t=="call") & Find My Phone / Find Oriole
+struct CallState {
+  bool active;
+  uint32_t uid;
+  uint8_t peer;  // BT_PEER_IOS, BT_PEER_GB, or BT_PEER_NONE (simulated)
+  char name[64], number[64];
+};
+static CallState &call_st = psram_new<CallState>();
+static volatile uint32_t call_ver;
+static volatile int8_t gb_call_act;      // 1 ACCEPT, -1 REJECT (sent from bt_poll)
+static volatile bool find_me_on;         // Phone -> Oriole (Gadgetbridge t:"find")
+static volatile uint32_t find_me_ver;
+static volatile bool find_phone_on;      // Oriole -> Phone (Gadgetbridge t:"findPhone")
+static volatile int8_t find_phone_req;   // 1 start, -1 stop (sent from bt_poll)
+
 enum : uint8_t { BT_OFF, BT_ADV, BT_CONN, BT_SECURE, BT_READY, BT_NO_ANCS, BT_PAUSED };
 static const char *const BT_NAME[] = {"off", "advertising", "connected", "encrypted", "ready", "no ANCS", "paused"};
 enum : uint8_t { BT_PEER_NONE, BT_PEER_IOS, BT_PEER_GB };
@@ -121,10 +136,21 @@ static void nt_push(uint32_t uid, uint8_t cat, const char *app, const char *titl
   portEXIT_CRITICAL(&nt_mux);
 }
 
+static void call_set(bool active, uint32_t uid, uint8_t peer, const char *name, const char *num) {
+  portENTER_CRITICAL(&nt_mux);
+  call_st.active = active, call_st.uid = uid, call_st.peer = peer;
+  strlcpy(call_st.name, name ? name : "", sizeof(call_st.name));
+  strlcpy(call_st.number, num ? num : "", sizeof(call_st.number));
+  call_ver++;
+  portEXIT_CRITICAL(&nt_mux);
+}
+
 static void an_store(const char *app_id, const char *title, const char *msg, const char *date) {
-  const bool quiet = an_cur.quiet || (an_cur.pre && (!bt_down[0] || strcmp(date, bt_down) <= 0));
+  const bool is_call = an_cur.cat == 1 && !an_cur.pre;
+  const bool quiet = is_call || an_cur.quiet || (an_cur.pre && (!bt_down[0] || strcmp(date, bt_down) <= 0));
   char app[24];
   nt_app_name(app_id, app, sizeof(app));
+  if (is_call) call_set(true, an_cur.uid, BT_PEER_IOS, title[0] ? title : "Incoming call", msg);
   nt_push(an_cur.uid, an_cur.cat, app, title, msg, quiet);
 }
 
@@ -169,10 +195,14 @@ static void an_data(const uint8_t *d, int n) {
   an_next();
 }
 
-// Cleared on the watch: also cleared on the iPhone (ANCS Perform Notification Action, Negative), or the iPhone sends
-// it again on the next connection (it sends its whole list then). One control point write at a time: an_next
+// Cleared on the watch or answered/declined: ANCS Perform Notification Action (0 Positive, 1 Negative).
+// One control point write at a time: an_next
 #define AN_DQ 24
-static uint32_t an_dq[AN_DQ];
+struct AnAct {
+  uint32_t uid;
+  uint8_t action;  // 0 Positive (accept call), 1 Negative (decline call / dismiss notification)
+};
+static AnAct an_dq[AN_DQ];
 static volatile int an_dh, an_dt;
 static portMUX_TYPE an_mux = portMUX_INITIALIZER_UNLOCKED;  // an_next runs in NimBLE's task and in loop() (bt_poll)
 
@@ -180,17 +210,45 @@ static void nt_clear(uint32_t uid, uint8_t cat) {  // the frame task: gone here 
   nt_remove(uid);
   if (cat == 1 || (bt_peer != BT_PEER_IOS && bt_peer != BT_PEER_GB)) return;  // an incoming call: Negative/DISMISS would decline it
   const int nx = (an_dt + 1) % AN_DQ;
-  if (nx != an_dh) an_dq[an_dt] = uid, an_dt = nx;
+  if (nx != an_dh) an_dq[an_dt] = {uid, 1}, an_dt = nx;
+}
+
+static void call_respond(bool accept) {  // from the frame task: Answer (true) or Decline (false)
+  uint32_t uid = 0;
+  uint8_t peer = BT_PEER_NONE;
+  portENTER_CRITICAL(&nt_mux);
+  const bool active = call_st.active;
+  uid = call_st.uid, peer = call_st.peer;
+  call_st.active = false, call_ver++;
+  portEXIT_CRITICAL(&nt_mux);
+  if (!active) return;
+  nt_remove(uid);
+  if (peer == BT_PEER_IOS) {
+    const int nx = (an_dt + 1) % AN_DQ;
+    if (nx != an_dh) an_dq[an_dt] = {uid, (uint8_t)(accept ? 0 : 1)}, an_dt = nx;
+  } else if (peer == BT_PEER_GB) {
+    gb_call_act = accept ? 1 : -1;
+  }
+  LOG("call: %s\n", accept ? "accepted" : "declined");
+}
+
+static void bt_find_phone(bool on) {  // Android Gadgetbridge: ring/stop phone
+  if (bt_peer != BT_PEER_GB || !gb_sub) {
+    find_phone_on = false;
+    return;
+  }
+  find_phone_on = on, find_phone_req = on ? 1 : -1;
+  LOG("find phone: %s\n", on ? "on" : "off");
 }
 
 static int an_acted(uint16_t, const ble_gatt_error *e, ble_gatt_attr *, void *) {
-  if (e->status) LOG("bluetooth: clear on the phone failed (%d)\n", e->status);
+  if (e->status) LOG("bluetooth: action on the phone failed (%d)\n", e->status);
   an_busy = false;
   an_next();
   return 0;
 }
 
-static void an_next() {  // a clear to send, or the next queued notification's attributes
+static void an_next() {  // an action to send, or the next queued notification's attributes
   if (!an_cp || bt_conn == BLE_HS_CONN_HANDLE_NONE) return;
   portENTER_CRITICAL(&an_mux);
   const bool go = !an_busy && (an_dh != an_dt || an_qh != an_qt);
@@ -199,9 +257,10 @@ static void an_next() {  // a clear to send, or the next queued notification's a
   if (!go) return;
   an_busy_at = millis(), an_len = 0;
   if (an_dh != an_dt) {
-    const uint32_t u = an_dq[an_dh];
+    const AnAct act = an_dq[an_dh];
+    const uint32_t u = act.uid;
     an_dh = (an_dh + 1) % AN_DQ;
-    const uint8_t cmd[] = {2, (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24), 1};
+    const uint8_t cmd[] = {2, (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24), act.action};
     if (ble_gattc_write_flat(bt_conn, an_cp, cmd, sizeof(cmd), an_acted, nullptr)) an_busy = false;
     return;
   }
@@ -219,7 +278,12 @@ static void an_next() {  // a clear to send, or the next queued notification's a
 static void an_source(const uint8_t *d, int n) {
   if (n < 8) return;
   const uint32_t uid = d[4] | d[5] << 8 | d[6] << 16 | (uint32_t)d[7] << 24;
-  if (d[0] == 2) return nt_remove(uid);
+  if (d[0] == 2) {
+    portENTER_CRITICAL(&nt_mux);
+    if (call_st.active && call_st.uid == uid) call_st.active = false, call_ver++;
+    portEXIT_CRITICAL(&nt_mux);
+    return nt_remove(uid);
+  }
   const int nx = (an_qt + 1) % 24;
   if (nx == an_qh) an_qh = (an_qh + 1) % 24;  // full: the oldest request goes
   an_q[an_qt] = {uid, d[2], (d[1] & 0x04) != 0, d[0] == 1}, an_qt = nx;
@@ -621,6 +685,14 @@ static bool gb_num(const char *j, const char *key, double *out) {
   return true;
 }
 
+static bool gb_bool(const char *j, const char *key, bool *out) {
+  const char *p = gb_find(j, key);
+  if (!p) return false;
+  if (!strncmp(p, "true", 4) || *p == '1') return *out = true, true;
+  if (!strncmp(p, "false", 5) || *p == '0') return *out = false, true;
+  return false;
+}
+
 static bool gb_send_raw(const char *s, size_t n) {
   if (!gb_sub || bt_conn == BLE_HS_CONN_HANDLE_NONE || !gb_tx_h) return false;
   for (size_t off = 0; off < n; off += 20) {
@@ -658,7 +730,7 @@ static void gb_send_battery() {
 static void gb_handshake() {
   gb_send_battery();
   delay(30);
-  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.1.0\",\"hw\":2}");
+  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.2.0\",\"hw\":2}");
   LOG("bluetooth: Gadgetbridge ready\n");
 }
 
@@ -683,15 +755,22 @@ static void gb_handle_json(const char *j) {
     if (gb_num(j, "id", &id)) nt_remove((uint32_t)id);
   } else if (!strcmp(t, "call")) {
     gb_str(j, "cmd", gb_rx.tmp, sizeof(gb_rx.tmp));
-    if (!strcmp(gb_rx.tmp, "incoming")) {
+    if (!strcmp(gb_rx.tmp, "incoming") || !strcmp(gb_rx.tmp, "ringing")) {
       if (!gb_str(j, "name", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0])
         if (!gb_str(j, "number", gb_rx.title, sizeof(gb_rx.title)) || !gb_rx.title[0])
           strlcpy(gb_rx.title, "Incoming call", sizeof(gb_rx.title));
       gb_str(j, "number", gb_rx.body, sizeof(gb_rx.body));
-      nt_push(0xCA11, 1, "Phone", gb_rx.title, gb_rx.body[0] ? gb_rx.body : "Incoming call", false);
+      call_set(true, 0xCA11, BT_PEER_GB, gb_rx.title, gb_rx.body);
+      nt_push(0xCA11, 1, "Phone", gb_rx.title, gb_rx.body[0] ? gb_rx.body : "Incoming call", true);
     } else {
+      call_set(false, 0, BT_PEER_NONE, "", "");
       nt_remove(0xCA11);
     }
+  } else if (!strcmp(t, "find")) {
+    bool on = true;
+    gb_bool(j, "n", &on);
+    find_me_on = on, find_me_ver++;
+    LOG("gadgetbridge: find device %s\n", on ? "on" : "off");
   } else if (!strcmp(t, "musicinfo")) {
     char tr[96], ar[64], al[64];
     const bool has_tr = gb_str(j, "track", tr, sizeof(tr));
@@ -834,6 +913,8 @@ static int bt_gap(ble_gap_event *ev, void *) {
       LOG("bluetooth: disconnected (%d)\n", ev->disconnect.reason);
       bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, am_lost(), hid_ready = false, bas_level = 0;
       gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
+      find_phone_on = false, find_phone_req = 0, gb_call_act = 0;
+      call_set(false, 0, BT_PEER_NONE, "", "");
       if (bt_state != BT_OFF && bt_state != BT_PAUSED) bt_advertise();  // not while it is being stopped
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
@@ -952,6 +1033,8 @@ static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED
   bt_inited = false, bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, bt_state = why;
   hid_ready = false, bas_level = 0;
   gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
+  find_phone_on = false, find_phone_req = 0, gb_call_act = 0;
+  call_set(false, 0, BT_PEER_NONE, "", "");
   am_lost();
   if (oriole_clock_valid()) {
     const time_t t = time(nullptr);
@@ -990,15 +1073,27 @@ static void bt_restart() {  // bt_gb toggled: restart advertising with the new n
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
-static void bt_poll() {  // from loop(): timeouts, queued clears, battery refresh, Gadgetbridge handshake
+static void bt_poll() {  // from loop(): timeouts, queued clears, call actions, find phone, battery refresh, Gadgetbridge handshake
   if (an_busy && millis() - an_busy_at > 4000) an_busy = false, an_len = 0, an_next();
-  if (bt_peer == BT_PEER_IOS && !an_busy && an_dh != an_dt) an_next();  // a clear from the device (ANCS)
+  if (bt_peer == BT_PEER_IOS && !an_busy && an_dh != an_dt) an_next();  // clear or call action on iOS (ANCS)
   if (bt_peer == BT_PEER_GB && gb_sub && an_dh != an_dt) {              // a clear from the device (Gadgetbridge)
-    const uint32_t u = an_dq[an_dh];
+    const uint32_t u = an_dq[an_dh].uid;
     an_dh = (an_dh + 1) % AN_DQ;
     char b[64];
     snprintf(b, sizeof(b), "{\"t\":\"notify\",\"n\":\"DISMISS\",\"id\":%lu}", (unsigned long)u);
     gb_send_json(b);
+  }
+  if (gb_call_act) {
+    const int8_t act = gb_call_act;
+    gb_call_act = 0;
+    if (bt_peer == BT_PEER_GB && gb_sub)
+      gb_send_json(act > 0 ? "{\"t\":\"call\",\"n\":\"ACCEPT\"}" : "{\"t\":\"call\",\"n\":\"REJECT\"}");
+  }
+  if (find_phone_req) {
+    const int8_t req = find_phone_req;
+    find_phone_req = 0;
+    if (bt_peer == BT_PEER_GB && gb_sub)
+      gb_send_json(req > 0 ? "{\"t\":\"findPhone\",\"n\":true}" : "{\"t\":\"findPhone\",\"n\":false}");
   }
   if (bas_level && bt_conn != BLE_HS_CONN_HANDLE_NONE && millis() - bas_at > 600000)  // iOS BAS battery refresh
     bas_at = millis(), ble_gattc_read(bt_conn, bas_level, bas_got, nullptr);

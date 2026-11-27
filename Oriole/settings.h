@@ -119,9 +119,9 @@ static void cl_layout(CardList &c, const OrioleView &v) {
     OrioleItem &dc = c.disc[k];
     dc.kind = HI_CIRCLE, dc.x = ix, dc.y = iy, dc.r = 32, dc.scale = s, dc.color = d.color, dc.alpha = d.icon ? ac : 0;
     dc.on_black = true;
-    const bool wifi = d.icon == CL_WIFI, bt = d.icon == CL_BT, gem = d.icon == IC_GEMINI;
-    drawn_icon(c.drawn[k], gem ? IC_GEMINI : "", ix, iy, s, gem ? ac : 0, v, d.color);
-    text_mid(c.icon[k], ic24, d.icon && !wifi && !bt && !gem ? d.icon : "", cl_mid_icon, ix, iy, s, 0x1B1B1F, d.icon ? ac : 0, &dc);
+    const bool wifi = d.icon == CL_WIFI, bt = d.icon == CL_BT, gem = d.icon == IC_GEMINI, lst = d.icon == IC_LIST;
+    drawn_icon(c.drawn[k], gem ? IC_GEMINI : lst ? IC_LIST : "", ix, iy, s, (gem || lst) ? ac : 0, v, d.color);
+    text_mid(c.icon[k], ic24, d.icon && !wifi && !bt && !gem && !lst ? d.icon : "", cl_mid_icon, ix, iy, s, 0x1B1B1F, d.icon ? ac : 0, &dc);
     for (int i = 0; i < 5; i++) {
       OrioleItem &w = c.wifi[k][i];
       w.color = 0x1B1B1F, w.on_black = false, w.alpha = 0;
@@ -176,6 +176,12 @@ static const CardRow WF_ROWS[] = {
      [] { cfg_ui_set("clock24", !cfg.clock24); }},
     {"Night mode", nullptr, SE_VALUE, [] { return NIGHT_NAME[constrain(cfg.night, 0, 3)]; },
      [] { cfg_ui_set("night", (cfg.night + 1) % 4); }},
+    {"Dial 1 (Left)", nullptr, SE_VALUE, [] { return COMP_NAME[face_dial_get(0)]; },
+     [] { face_dial_set(0, (face_dial_get(0) + 1) % COMP_N); }},
+    {"Dial 2 (Center)", nullptr, SE_VALUE, [] { return COMP_NAME[face_dial_get(1)]; },
+     [] { face_dial_set(1, (face_dial_get(1) + 1) % COMP_N); }},
+    {"Dial 3 (Right)", nullptr, SE_VALUE, [] { return COMP_NAME[face_dial_get(2)]; },
+     [] { face_dial_set(2, (face_dial_get(2) + 1) % COMP_N); }},
 };
 static CardList &wf_list = cl_new("Watch face", WF_ROWS, sizeof(WF_ROWS) / sizeof(WF_ROWS[0]));
 CL_SCREEN(WATCHFACE_SCREEN, wf_list);
@@ -293,6 +299,15 @@ static const CardRow BT_ROWS[] = {
      [] { cfg_ui_set("bt_on", !cfg.bt_on); }},
     {"Bluetooth name", nullptr, SE_VALUE, [] { return cfg.bt_gb ? "Bangle.js Oriole" : "Oriole"; },
      [] { cfg_ui_set("bt_gb", !cfg.bt_gb); }},
+    {"Find my phone", nullptr, SE_VALUE,
+     [] {
+       return find_phone_on ? "Ringing... tap to stop"
+            : (bt_peer == BT_PEER_GB && gb_sub) ? "Tap to ring Android phone"
+            : "Android via Gadgetbridge";
+     },
+     [] {
+       if (bt_peer == BT_PEER_GB && gb_sub) bt_find_phone(!find_phone_on);
+     }},
     {"Forget phone", nullptr, 0xF2B8B5, [] { return dv_sub(DV_FORGET, "then forget Oriole on the phone", "Tap again to forget"); },
      [] { dv_tap(DV_FORGET); }},
 };
@@ -300,9 +315,12 @@ static CardList &bt_list = cl_new("Bluetooth", BT_ROWS, sizeof(BT_ROWS) / sizeof
 CL_SCREEN(BT_SCREEN, bt_list);
 static const char BT_HOW[] = "Pair in Bluetooth, or Gadgetbridge";
 
+static void open_tiles_settings();  // panels.h
+
 // ---------- Settings ----------
 static const CardRow SE_ROWS[] = {
-    {"Clock face", "", 0xA8C7FA, [] { return "style, color, 12/24 h"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
+    {"Clock face", "", 0xA8C7FA, [] { return "style, color, dials"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
+    {"Tiles", IC_LIST, 0x8BE3B9, [] { return "order and visible tiles"; }, [] { open_tiles_settings(); }},
     {"Display", "", 0xFDD663, [] { return "brightness"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
     {"Sound", "", 0xF6AEA9, [] { return "volume, microphone"; }, [] { oriole_nav_open(SOUND_SCREEN); }},
     {"Gemini", IC_GEMINI, 0xA8C7FA, [] { return "voice, language"; }, [] { oriole_nav_open(ASSISTANT_SET_SCREEN); }},

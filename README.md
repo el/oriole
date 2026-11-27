@@ -1,8 +1,9 @@
 # Oriole
 
 Oriole is a companion device firmware for the round **Waveshare ESP32-S3-Touch-AMOLED-1.75C**. It has a Gemini voice
-assistant, ten clock faces, phone notifications and music control over Bluetooth, and a set of everyday apps. The
-interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI library written for this board.
+assistant, eleven clock faces (including a custom Photo face), phone notifications, calls, and music control over Bluetooth,
+and a set of everyday apps. The interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI library
+written for this board.
 
 **Website:** [el.github.io/oriole](https://el.github.io/oriole/) · **Install from the browser:** [web controller](https://el.github.io/oriole/controller/)
 
@@ -29,20 +30,24 @@ interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI li
 **Gemini.** Hold **BOOT** on any screen, talk, and let go. The answer is spoken through the speaker. It uses Gemini
 Live over Wi-Fi and can search the web. Past questions and answers are kept in History.
 
-**Clock faces.** Ten styles: Classic (with the weather), Simple, Time only, Analog, Stacked, Arcs, Concentric, Accent,
-Modular and Utility. There are five clock colors and a night mode that turns the face dim red. Long-press the face
-to switch styles. When left alone, the device dims to an Always On clock and sleeps until you touch it, press a button
-or pick it up.
+**Clock faces.** Eleven styles: Classic (with the weather), Simple, Time only, Analog, Stacked, Arcs, Concentric, Accent,
+Modular, Utility and Photo (upload a circular background image from the web controller). Modular and Utility dials are
+customizable (device battery, weather, phone battery, next event, timer, Home Assistant, or alerts). There are five clock
+colors and a night mode that turns the face dim red. Long-press the face to switch styles. When left alone, the device
+dims to an Always On clock and sleeps until you touch it, press a button or pick it up.
 
 **Around the face.**
 - **Swipe right:** Quick settings. This shows the device and phone battery levels, plus Do Not Disturb, mute, night
   mode, brightness (low or high), Bluetooth and screen lock. Long-press a button to open its settings.
-- **Swipe left:** Tiles for the weather, the next calendar event, what's playing (with play/pause) and the timer.
+- **Swipe left:** Customizable, reorderable Tiles for weather, next calendar event, what's playing (with play/pause),
+  timer, Home Assistant (sensors & quick toggle) and battery.
 - **Swipe down from the top edge:** your notifications.
 - **Swipe up:** all apps.
 
 **Phone, over Bluetooth.** Works with both iPhone and Android (on iPhone no app is needed; on Android, use [Gadgetbridge](https://gadgetbridge.org/) from F-Droid or **Bangle.js Gadgetbridge** from Google Play and switch **Bluetooth name** to **Bangle.js Oriole** in Settings → Bluetooth):
 - **Notifications:** grouped by app, with a banner and a chime. Clearing them on the device clears them on your phone too.
+- **Incoming calls:** full-screen ringing overlay with Answer and Decline buttons on both iPhone (ANCS) and Android (Gadgetbridge).
+- **Find My Phone / Find Oriole:** ring your Android phone from Settings → Bluetooth, or ring Oriole from Gadgetbridge.
 - **Music:** what's playing, with play/pause, skip, progress and volume.
 - **Time and battery:** your phone sets the device's clock and time zone, and (on iPhone) its battery level appears on the device.
 - **Camera shutter:** triggers your phone's Camera app shutter over Bluetooth HID (pair in your phone's Bluetooth settings).
@@ -56,18 +61,18 @@ or pick it up.
 | Calendar | the next 7 days from a private iCal link, recurring events included |
 | Weather | up to four places from [Open-Meteo](https://open-meteo.com); tap a place for the week, sunrise, sunset and the moon |
 | World clock | the time in your weather places |
-| Home | [Home Assistant](https://www.home-assistant.io) lights, switches, scenes and scripts |
+| Home | [Home Assistant](https://www.home-assistant.io) lights (with dimmer slider), climate thermostats, sensors, switches, scenes and scripts — with `.local` mDNS support |
 | Camera | a remote shutter for your phone, with a 3-second timer |
 | Timer | 1 to 60 minutes, with an alarm and a ring on the face |
 | Stopwatch | to the hundredth of a second |
 | Level | a bubble level; tap to set the current angle as level |
 | Noise | how loud it is around you, with a warning after three loud minutes |
-| Games | Pop, Tilt, Orbit, Echo, Quick and Dodge, with best scores |
-| Settings | clock face, display, sound, Gemini, Wi-Fi, Bluetooth, battery, restart and power off |
+| Games | Pop, Tilt, Orbit, Echo, Quick, Dodge, Break (circular brick breaker), 2048 and Dice/Coin (shake to roll), with best scores |
+| Settings | clock face & dials, tiles, display, sound, Gemini, Wi-Fi, Bluetooth & Find my phone, battery, restart and power off |
 
 **Web controller.** Everything is set up from [one web page](https://el.github.io/oriole/controller/) in Chrome or
-Edge, over USB: Wi-Fi (up to three
-networks), the Gemini key, voice and language, weather places, the clock, the calendar link and Home Assistant. It
+Edge, over USB: Wi-Fi (up to three networks), the Gemini key, voice and language, weather places, the clock, complications,
+tile order, custom Photo watch face crop & upload, config backup & restore (JSON), the calendar link and Home Assistant. It
 also has a live, clickable view of the screen and the device's log.
 
 ## Gestures and buttons
@@ -132,7 +137,7 @@ Each [release](https://github.com/el/oriole/releases) has two files:
 Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
 
 ```bash
-esptool --chip esp32s3 write-flash 0x0 oriole-2.1.0-full.bin
+esptool --chip esp32s3 write-flash 0x0 oriole-2.2.0-full.bin
 ```
 
 If the board doesn't show up, hold **BOOT** while plugging it in.

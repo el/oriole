@@ -90,7 +90,7 @@ static const Entry ENTRIES[] = {  // in the order of APP_SCREENS (below the incl
     {"Stopwatch", "to the hundredth", IC_WATCH, 0xF6AEA9},
     {"Level", "tilt to see", IC_LEVEL, 0x8BE3B9},
     {"Noise", "how loud it is", "\uf130", 0xFDD663},
-    {"Games", "six to play", IC_GAMES, 0xF7A8C4},
+    {"Games", "nine to play", IC_GAMES, 0xF7A8C4},
     {"Settings", "face, sound, Wi-Fi", "\uf013", 0xA8C7FA},
 };
 #define N_ENTRIES (int)(sizeof(ENTRIES) / sizeof(ENTRIES[0]))
@@ -335,6 +335,7 @@ static void update(float dt) {
   oriole_finger_update();  // палец — раз в кадр, в начале
   timer_tick();          // the timer rings (and wakes the board) — before power_tick sees the wake
   notif_tick();          // a new notification: the screen on, a ding
+  call_tick();           // incoming call / Find Oriole: wake & ring before power_tick
   noise_tick();          // the Noise screen gone: the mics off
   power_tick(dt);        // Always On и сон — до циферблата: в Always On цифры сменяются без прокрутки
   assistant_tick(dt);    // BOOT held — talking (after power_tick: BOOT wakes the board there first)
@@ -360,11 +361,13 @@ static void update(float dt) {
     oriole_nav_open(*APP_SCREENS[cur]);
   }
   open_req = -1;
-  banner_update(dt);    // a notification's banner: before the screens, a tap on it is its own
-  oriole_nav_update(dt);  // свайпы к циферблату и назад, переходы, update и раскладка экранов
+  call_overlay_update(dt);  // full-screen incoming call / Find Oriole overlay: takes priority over everything
+  banner_update(dt);        // a notification's banner: before the screens, a tap on it is its own
+  oriole_nav_update(dt);    // свайпы к циферблату и назад, переходы, update и раскладка экранов
   display_overlay_layout();    // подсказка блокировки — поверх всего
   assistant_overlay_layout();  // the assistant's dot, on the other screens
   banner_layout();             // a new notification, over everything
+  call_overlay_layout();       // incoming call / Find Oriole, above everything
 }
 
 static void draw() {  // оба ядра, каждое — свою часть пачки строк
@@ -373,6 +376,7 @@ static void draw() {  // оба ядра, каждое — свою часть �
   display_overlay_draw();
   assistant_overlay_draw();
   banner_draw();
+  call_overlay_draw();
 }
 
 void setup() {

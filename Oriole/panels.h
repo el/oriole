@@ -159,16 +159,51 @@ static void qs_draw() {
 
 static const OrioleScreen QS_SCREEN = {qs_enter, qs_update, qs_layout, qs_draw};
 
-// ---------- Tiles ----------
-enum { TL_WEATHER, TL_EVENT, TL_MUSIC, TL_TIMER, TL_N };
-#define TL_BTN_Y 322.0f
+// ---------- Tiles (customizable order & visibility via cfg.tiles) ----------
+enum : uint8_t { TL_WEATHER, TL_EVENT, TL_MUSIC, TL_TIMER, TL_HOME, TL_BATTERY, TL_N };
+static const char *const TL_ID[TL_N] = {"weather", "event", "music", "timer", "home", "battery"};
+static const char *const TL_LABEL[TL_N] = {"Weather", "Calendar", "Music", "Timer", "Home", "Battery"};
+static uint8_t tl_order[TL_N];
+static int tl_count;
+static uint32_t tl_cfg_seen = ~0u;
+static int tl_home_idx = -1;  // pinned controllable entity on the Home tile
+
+static void tiles_parse() {
+  tl_cfg_seen = cfg_ver;
+  char s[64];
+  {
+    CfgLock l;
+    strlcpy(s, cfg.tiles, sizeof(s));
+  }
+  bool used[TL_N] = {};
+  tl_count = 0;
+  for (char *save = nullptr, *tok = strtok_r(s, ",; \n", &save); tok && tl_count < TL_N; tok = strtok_r(nullptr, ",; \n", &save)) {
+    for (int i = 0; i < TL_N; i++)
+      if (!strcasecmp(tok, TL_ID[i]) && !used[i]) {
+        used[i] = true, tl_order[tl_count++] = i;
+        break;
+      }
+  }
+  if (!tl_count) tl_order[tl_count++] = TL_WEATHER;
+}
+
+static void tiles_save() {
+  char s[64] = "";
+  for (int i = 0; i < tl_count; i++) {
+    if (i) strlcat(s, ",", sizeof(s));
+    strlcat(s, TL_ID[tl_order[i]], sizeof(s));
+  }
+  cfg_ui_set_str("tiles", s);
+}
+
+#define TL_BTN_Y 338.0f
 struct Tile {
-  OrioleItem head, big, l1, l2, ring, disc, btn[7];
+  OrioleItem head, big, l1, l2, ring, disc, btn[7], btn_ic;
   char head_s[40], big_s[64], l1_s[64], l2_s[64];
   const OrioleFont *bf;  // the big line's font
   float ring_v;        // −1 — no ring
   uint32_t ring_c;
-  bool button, playing;
+  bool button, playing, home_btn, home_on;
 };
 struct TilesUi {
   Tile t[TL_N];
@@ -180,7 +215,7 @@ static float tl_mid_n48, tl_mid_title, tl_mid_t24, tl_mid_t20;
 
 static void tl_fill() {  // the tiles' text, twice a second
   tl_filled = millis();
-  for (auto &t : tl.t) t.ring_v = -1, t.button = false, t.l2_s[0] = 0, t.bf = &t_title;
+  for (auto &t : tl.t) t.ring_v = -1, t.button = false, t.home_btn = false, t.home_on = false, t.l2_s[0] = 0, t.bf = &t_title;
   {  // Weather: the first city
     Tile &t = tl.t[TL_WEATHER];
     const WxDay &d = wx_days[0];
@@ -226,60 +261,165 @@ static void tl_fill() {  // the tiles' text, twice a second
       t.ring_v = timer_face_fraction(), t.ring_c = 0xFFC56B;
     } else t.bf = &t_title, strcpy(t.big_s, tm_state == TM_DONE ? "Done" : "Not running"), strcpy(t.l1_s, "Start one in Timer");
   }
+  {  // Home: pinned sensors & quick-toggle favorite from Home Assistant
+    Tile &t = tl.t[TL_HOME];
+    if (ha_ver != hu_seen) hu_snapshot();
+    const HaStore &c = hu.copy;
+    strcpy(t.head_s, "Home");
+    tl_home_idx = -1;
+    int s1 = -1, s2 = -1;
+    for (int i = 0; i < c.n; i++) {
+      if (c.it[i].kind == HA_SENSOR) {
+        if (s1 < 0) s1 = i;
+        else if (s2 < 0) s2 = i;
+      } else if (tl_home_idx < 0) {
+        tl_home_idx = i;
+      }
+    }
+    if (!c.n) {
+      strcpy(t.big_s, "Not set up"), strcpy(t.l1_s, "Add entities in controller");
+    } else if (s1 >= 0) {
+      const HaItem &h = c.it[s1];
+      char tmp[48];
+      if (h.state[0]) {
+        if (h.unit[0]) snprintf(tmp, sizeof(tmp), "%s %s", h.state, h.unit);
+        else strlcpy(tmp, h.state, sizeof(tmp));
+      } else strcpy(tmp, "Loading...");
+      fit_text(t.head_s, sizeof(t.head_s), t20, h.name, 260);
+      fit_text(t.big_s, sizeof(t.big_s), t_title, tmp, 330);
+      if (s2 >= 0) {
+        const HaItem &h2 = c.it[s2];
+        snprintf(tmp, sizeof(tmp), "%s: %s%s%s", h2.name, h2.state[0] ? h2.state : "--", h2.unit[0] ? " " : "", h2.unit);
+        fit_text(t.l1_s, sizeof(t.l1_s), t24, tmp, 330);
+      } else if (tl_home_idx >= 0) {
+        const HaItem &hc = c.it[tl_home_idx];
+        char st[36];
+        snprintf(tmp, sizeof(tmp), "%s · %s", hc.name, ha_state_text(hc, st, sizeof(st)));
+        fit_text(t.l1_s, sizeof(t.l1_s), t20, tmp, 330);
+      }
+      if (tl_home_idx >= 0) t.home_btn = true, t.home_on = !strcmp(c.it[tl_home_idx].state, "on");
+    } else {
+      const HaItem &h = c.it[0];
+      char st[36];
+      tl_home_idx = 0;
+      fit_text(t.big_s, sizeof(t.big_s), t_title, h.name, 330);
+      fit_text(t.l1_s, sizeof(t.l1_s), t24, ha_state_text(h, st, sizeof(st)), 330);
+      if (c.n > 1) {
+        char st2[36], ln2[64];
+        snprintf(ln2, sizeof(ln2), "%s: %s", c.it[1].name, ha_state_text(c.it[1], st2, sizeof(st2)));
+        fit_text(t.l2_s, sizeof(t.l2_s), t20, ln2, 300);
+      }
+      t.home_btn = true, t.home_on = !strcmp(h.state, "on");
+    }
+  }
+  {  // Battery
+    Tile &t = tl.t[TL_BATTERY];
+    const OrioleBattery b = oriole_battery();
+    const int p = b.ok ? b.percent : -1, pb = face_phone_batt();
+    strcpy(t.head_s, "Battery");
+    t.bf = &n48;
+    if (p >= 0) {
+      snprintf(t.big_s, sizeof(t.big_s), "%d%%", p);
+      t.ring_v = p / 100.0f, t.ring_c = p < 20 ? 0xF28B82 : 0x5CF08A;
+      strcpy(t.l1_s, b.charging ? "Charging" : b.usb ? "USB power" : "On battery");
+    } else {
+      strcpy(t.big_s, "--"), strcpy(t.l1_s, "Battery status");
+    }
+    if (pb >= 0) snprintf(t.l2_s, sizeof(t.l2_s), "Phone %d%%", pb);
+  }
 }
 
 static void tiles_enter() {
-  oriole_pager_begin(tl.pg, TL_N);
+  tiles_parse();
+  oriole_pager_begin(tl.pg, tl_count);
   tl_fill();
+  for (int i = 0; i < tl_count; i++)
+    if (tl_order[i] == TL_HOME) home_refresh();
 }
 
 static void tiles_update(float dt) {
+  if (cfg_ver != tl_cfg_seen) tiles_parse(), oriole_pager_begin(tl.pg, tl_count);
   OrioleFinger &f = oriole_finger;
   if (tl.pg.page == 0 && fabsf(tl.pg.off.x) < 0.01f && f.drag_start && f.horiz && f.x > f.x0 && oriole_finger_claim(&tl))
     return oriole_nav_back();  // right on the first tile: back to the face
   oriole_pager_update(tl.pg, dt);
-  const Tile &m = tl.t[TL_MUSIC];
-  if (f.tap && !f.owner && tl.pg.page == TL_MUSIC && m.button && hypotf(f.x - CX, f.y - TL_BTN_Y) < 56)
-    ams_cmd(AMS_TOGGLE), tl.t[TL_MUSIC].playing = !m.playing;
+  const int cur_id = tl.pg.page >= 0 && tl.pg.page < tl_count ? tl_order[tl.pg.page] : TL_WEATHER;
+  if (cur_id == TL_HOME) ha_seen_ms = millis();
+  if (f.tap && !f.owner && hypotf(f.x - CX, f.y - TL_BTN_Y) < 56) {
+    if (cur_id == TL_MUSIC && tl.t[TL_MUSIC].button) {
+      ams_cmd(AMS_TOGGLE), tl.t[TL_MUSIC].playing = !tl.t[TL_MUSIC].playing;
+    } else if (cur_id == TL_HOME && tl.t[TL_HOME].home_btn && tl_home_idx >= 0) {
+      portENTER_CRITICAL(&ha_mux);
+      if (tl_home_idx < ha.n) ha.it[tl_home_idx].busy = true, ha_ver++;
+      portEXIT_CRITICAL(&ha_mux);
+      ha_tap = tl_home_idx;
+      if (ha_task_h) xTaskNotifyGive(ha_task_h);
+    }
+  }
   if (millis() - tl_filled > 500) tl_fill();
 }
 
 static void tiles_layout(const OrioleView &v) {
-  for (int i = 0; i < TL_N; i++) {
+  bool shown[TL_N] = {};
+  for (int slot = 0; slot < tl_count; slot++) {
+    const int i = tl_order[slot];
+    shown[i] = true;
     Tile &t = tl.t[i];
     OrioleView vt = v;
-    vt.x += oriole_pager_x(tl.pg, i) * v.s;
-    const float a = oriole_pager_visible(tl.pg, i) ? 1 : 0;
+    vt.x += oriole_pager_x(tl.pg, slot) * v.s;
+    const float a = oriole_pager_visible(tl.pg, slot) ? 1 : 0;
     const bool ring = t.ring_v >= 0;
     t.ring.kind = HI_RING, t.ring.x = CX, t.ring.y = CX, t.ring.r = 214, t.ring.w = 12, t.ring.scale = 1;
     t.ring.v = fmaxf(0, t.ring_v), t.ring.color = t.ring_c, t.ring.color2 = 0x2A2C30, t.ring.alpha = ring ? a : 0;
     t.ring.on_black = true;
     oriole_view_commit(t.ring, vt);
-    const float big_y = t.bf == &n48 ? 196 : 196;
-    text_mid(t.head, t20, t.head_s, tl_mid_t20, CX, 112, 1, DIM, a, &oriole_black);
+    const float big_y = t.home_btn || t.button ? 176 : 196;
+    text_mid(t.head, t20, t.head_s, tl_mid_t20, CX, 108, 1, DIM, a, &oriole_black);
     text_mid(t.big, *t.bf, t.big_s, t.bf == &n48 ? tl_mid_n48 : tl_mid_title, CX, big_y, t.bf == &n48 ? 1.6f : 1, TEXT,
              a, &oriole_black);
-    text_mid(t.l1, t24, t.l1_s, tl_mid_t24, CX, 262, 1, i == TL_WEATHER ? TEXT : DIM, a, &oriole_black);
-    text_mid(t.l2, t20, t.l2_s, tl_mid_t20, CX, 300, 1, DIM, a, &oriole_black);
+    text_mid(t.l1, t24, t.l1_s, tl_mid_t24, CX, t.home_btn || t.button ? 236 : 262, 1, i == TL_WEATHER ? TEXT : DIM, a,
+             &oriole_black);
+    text_mid(t.l2, t20, t.l2_s, tl_mid_t20, CX, t.home_btn || t.button ? 272 : 300, 1, DIM, t.l2_s[0] ? a : 0, &oriole_black);
     for (OrioleItem *it : {&t.head, &t.big, &t.l1, &t.l2}) it->on_black = true, oriole_view_commit(*it, vt);
-    // Now playing: play / pause
-    const float ba = t.button ? a : 0;
-    t.disc.kind = HI_CIRCLE, t.disc.x = CX, t.disc.y = TL_BTN_Y, t.disc.r = 46, t.disc.scale = 1, t.disc.color = QS_ON;
+    // Circular action button: Music play/pause or Home quick-toggle
+    const float ba = (t.button || t.home_btn) ? a : 0;
+    t.disc.kind = HI_CIRCLE, t.disc.x = CX, t.disc.y = TL_BTN_Y, t.disc.r = 42, t.disc.scale = 1;
+    t.disc.color = t.home_btn ? (t.home_on ? 0xFFB74D : CARD_HI) : QS_ON;
     t.disc.alpha = ba, t.disc.on_black = true;
     oriole_view_commit(t.disc, vt);
-    if (t.playing) {  // two bars
-      for (int k = 0; k < 2; k++) {
-        OrioleItem &l = t.btn[k];
-        l.kind = HI_LINE, l.x = l.w = CX + (k ? 8 : -8), l.y = TL_BTN_Y - 13, l.h = TL_BTN_Y + 13, l.r = 4, l.scale = 1;
-        l.color = QS_ON_INK, l.alpha = ba, l.on_black = false;
-        oriole_view_commit(l, vt);
-      }
-      mu_hide(t.btn, 2, 7, vt);
-    } else mu_hide(t.btn, mu_tri(t.btn, CX + 3, TL_BTN_Y, 30, 1, QS_ON_INK, ba, vt), 7, vt);
+    if (t.button) {
+      if (t.playing) {
+        for (int k = 0; k < 2; k++) {
+          OrioleItem &l = t.btn[k];
+          l.kind = HI_LINE, l.x = l.w = CX + (k ? 8 : -8), l.y = TL_BTN_Y - 12, l.h = TL_BTN_Y + 12, l.r = 4, l.scale = 1;
+          l.color = QS_ON_INK, l.alpha = ba, l.on_black = false;
+          oriole_view_commit(l, vt);
+        }
+        mu_hide(t.btn, 2, 7, vt);
+      } else mu_hide(t.btn, mu_tri(t.btn, CX + 3, TL_BTN_Y, 28, 1, QS_ON_INK, ba, vt), 7, vt);
+      text_mid(t.btn_ic, ic24, "", qs_mid_ic, CX, TL_BTN_Y, 1, TEXT, 0, &t.disc);
+      oriole_view_commit(t.btn_ic, vt);
+    } else if (t.home_btn) {
+      mu_hide(t.btn, 0, 7, vt);
+      text_mid(t.btn_ic, ic24, "\uf0e7", qs_mid_ic, CX, TL_BTN_Y, 1, t.home_on ? 0x131416 : TEXT, ba, &t.disc);
+      oriole_view_commit(t.btn_ic, vt);
+    } else {
+      mu_hide(t.btn, 0, 7, vt);
+      text_mid(t.btn_ic, ic24, "", qs_mid_ic, CX, TL_BTN_Y, 1, TEXT, 0, &t.disc);
+      oriole_view_commit(t.btn_ic, vt);
+    }
   }
-  for (int i = 0; i < tl.pg.count; i++) {  // the dots, faded with the screen
+  const OrioleView hid = {0, 0, 1, 0};
+  for (int i = 0; i < TL_N; i++) {
+    if (shown[i]) continue;
+    Tile &t = tl.t[i];
+    for (OrioleItem *it : {&t.ring, &t.head, &t.big, &t.l1, &t.l2, &t.disc, &t.btn_ic})
+      it->alpha = 0, oriole_view_commit(*it, hid);
+    mu_hide(t.btn, 0, 7, hid);
+  }
+  for (int i = 0; i < 8; i++) {  // the dots, faded with the screen (hide unused slots when tile count shrinks)
     OrioleItem &d = tl.pg.dots[i];
-    d.scale = 1, d.alpha = 1, d.on_black = true;
+    d.scale = 1, d.alpha = i < tl.pg.count ? 1 : 0, d.on_black = true;
     oriole_view_commit(d, v);
   }
 }
@@ -287,13 +427,53 @@ static void tiles_layout(const OrioleView &v) {
 static void tiles_draw() {
   for (Tile &t : tl.t) {
     oriole_item_draw(t.ring), oriole_item_draw(t.head), oriole_item_draw(t.big), oriole_item_draw(t.l1), oriole_item_draw(t.l2);
-    oriole_item_draw(t.disc);
+    oriole_item_draw(t.disc), oriole_item_draw(t.btn_ic);
     for (auto &b : t.btn) oriole_item_draw(b);
   }
   oriole_pager_draw(tl.pg);
 }
 
 static const OrioleScreen TILES_SCREEN = {tiles_enter, tiles_update, tiles_layout, tiles_draw};
+
+// ---------- Settings -> Tiles: reorder or hide tiles on the device ----------
+static char ts_sub[TL_N][36];
+static int ts_pos_of(int id) {
+  for (int i = 0; i < tl_count; i++)
+    if (tl_order[i] == id) return i;
+  return -1;
+}
+static const char *ts_row_sub(int k) {
+  if (cfg_ver != tl_cfg_seen) tiles_parse();
+  if (k == TL_N) return "Weather, Calendar, Music, Timer, Home";
+  const int p = ts_pos_of(k);
+  if (p < 0) return "Hidden · tap to show";
+  if (p == 0 && tl_count == 1) return "#1 (at least one required)";
+  snprintf(ts_sub[k], sizeof(ts_sub[k]), p == 0 ? "#1 · tap to hide" : "#%d · tap to move up", p + 1);
+  return ts_sub[k];
+}
+static void ts_row_tap(int k) {
+  if (cfg_ver != tl_cfg_seen) tiles_parse();
+  if (k == TL_N) return cfg_ui_set_str("tiles", "weather,event,music,timer,home"), tiles_parse();
+  const int p = ts_pos_of(k);
+  if (p < 0) {
+    if (tl_count < TL_N) tl_order[tl_count++] = k;
+  } else if (p > 0) {
+    const uint8_t tmp = tl_order[p - 1];
+    tl_order[p - 1] = tl_order[p], tl_order[p] = tmp;
+  } else if (tl_count > 1) {
+    for (int i = 0; i + 1 < tl_count; i++) tl_order[i] = tl_order[i + 1];
+    tl_count--;
+  }
+  tiles_save();
+}
+static CardRow ts_rows[TL_N + 1];
+static CardList &ts_list = cl_new("Tiles", ts_rows, TL_N + 1);
+CL_SCREEN(TILES_SET_SCREEN, ts_list);
+
+static void open_tiles_settings() {
+  tiles_parse();
+  oriole_nav_open(TILES_SET_SCREEN);
+}
 
 // ---------- From the face (face.h) ----------
 static bool face_panel_swipe(OrioleFinger &f) {  // a swipe that opens a panel: true — taken
@@ -321,5 +501,10 @@ static void panels_build() {
   tl_mid_title = oriole_text_mid(t_title, "Hello");
   tl_mid_t24 = oriole_text_mid(t24, "Hello");
   tl_mid_t20 = oriole_text_mid(t20, "Hello");
-  oriole_pager_begin(tl.pg, TL_N);
+  tiles_parse();
+  oriole_pager_begin(tl.pg, tl_count);
+  for (int i = 0; i < TL_N; i++)
+    ts_rows[i] = {TL_LABEL[i], nullptr, SE_VALUE, nullptr, nullptr, nullptr, ts_row_sub, ts_row_tap};
+  ts_rows[TL_N] = {"Reset default", nullptr, 0x8BE3B9, nullptr, nullptr, nullptr, ts_row_sub, ts_row_tap};
+  cl_build(ts_list);
 }

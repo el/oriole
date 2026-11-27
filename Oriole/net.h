@@ -12,6 +12,7 @@
 // first weather city (Open-Meteo reports it with the forecast), or the computer's offset from `time`.
 // Included from Oriole.ino after config.h.
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_sntp.h>
@@ -89,7 +90,9 @@ static volatile bool net_poked, net_reconnect;
 static volatile uint32_t net_last_ms;  // the last use (millis)
 static volatile bool net_time_ok;      // the clock has been set (SNTP or `time`)
 static volatile int32_t net_auto_off = INT32_MIN;  // the "auto" time zone's UTC offset, s (INT32_MIN — not known)
-static bool net_sntp_started;
+static bool net_sntp_started, net_mdns_on;
+static char net_mdns_host[64], net_mdns_ip[20];
+static uint32_t net_mdns_at;
 static TaskHandle_t net_task_h;
 static SemaphoreHandle_t net_tls_mx;  // one TLS connection at a time (a binary semaphore: net_begin says why)
 
@@ -194,6 +197,7 @@ static void net_task(void *) {
         if (WiFi.status() == WL_CONNECTED) {
           net_state = NET_UP;
           LOG("wifi: connected, %s, %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+          if (!net_mdns_on) net_mdns_on = MDNS.begin("oriole");
           if (!net_sntp_started) {
             net_sntp_started = true;
             sntp_set_time_sync_notification_cb([](struct timeval *) { net_time_ok = true, LOG("clock synced (SNTP)\n"); });
@@ -210,10 +214,12 @@ static void net_task(void *) {
         net_poked = false;  // a poke while up keeps it up through net_last_ms; left set, Wi-Fi never went idle
         if (WiFi.status() != WL_CONNECTED) {
           LOG("wifi: lost the connection\n");
+          if (net_mdns_on) MDNS.end(), net_mdns_on = false;
           WiFi.disconnect(true), WiFi.mode(WIFI_OFF);
           net_state = NET_FAILED, retry_at = now + 5000;
         } else if (!want) {
           LOG("wifi: off (idle)\n");
+          if (net_mdns_on) MDNS.end(), net_mdns_on = false;
           WiFi.disconnect(true), WiFi.mode(WIFI_OFF);
           net_state = NET_OFF;
         }
@@ -280,17 +286,59 @@ static int net_get(const char *url, char *buf, int cap) {
   return n;
 }
 
+// Resolve a .local host in a URL via mDNS (cached for 5 min); non-.local URLs pass straight through
+static bool net_resolve_local(const char *url, char *out, size_t cap, char *host_hdr = nullptr, size_t hcap = 0) {
+  if (host_hdr && hcap) host_hdr[0] = 0;
+  const char *sep = strstr(url, "://");
+  if (!sep) return strlcpy(out, url, cap), true;
+  const char *h0 = sep + 3, *h1 = h0;
+  while (*h1 && *h1 != ':' && *h1 != '/' && *h1 != '?') h1++;
+  const size_t hl = (size_t)(h1 - h0);
+  if (hl <= 6 || hl >= 64 || strncasecmp(h1 - 6, ".local", 6) != 0) return strlcpy(out, url, cap), true;
+  char name[64];
+  memcpy(name, h0, hl - 6), name[hl - 6] = 0;
+  char ip_s[20] = "";
+  if (!strcasecmp(name, net_mdns_host) && net_mdns_ip[0] && millis() - net_mdns_at < 300000) {
+    strlcpy(ip_s, net_mdns_ip, sizeof(ip_s));
+  } else {
+    if (!net_mdns_on) net_mdns_on = MDNS.begin("oriole");
+    const IPAddress ip = net_mdns_on ? MDNS.queryHost(name, 2000) : IPAddress(0, 0, 0, 0);
+    if (ip[0] || ip[1] || ip[2] || ip[3]) {
+      snprintf(ip_s, sizeof(ip_s), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+      strlcpy(net_mdns_host, name, sizeof(net_mdns_host)), strlcpy(net_mdns_ip, ip_s, sizeof(net_mdns_ip));
+      net_mdns_at = millis();
+      LOG("mdns: %s.local -> %s\n", name, ip_s);
+    } else {
+      LOG("mdns: could not resolve %s.local\n", name);
+      return strlcpy(out, url, cap), false;
+    }
+  }
+  if (host_hdr && hcap) {
+    const char *e = h1;
+    if (*e == ':')
+      while (*e && *e != '/' && *e != '?') e++;
+    const size_t n = min<size_t>((size_t)(e - h0), hcap - 1);
+    memcpy(host_hdr, h0, n), host_hdr[n] = 0;
+  }
+  const int pl = (int)(h0 - url);
+  snprintf(out, cap, "%.*s%s%s", pl, url, ip_s, h1);
+  return true;
+}
+
 // HTTP(S) with a bearer token and a JSON body (Home Assistant, apps): the status (−1 — no answer); the reply into buf
 // (NUL-terminated) if buf. With the network acquired; not from the frame task
 static int net_request(bool post, const char *url, const char *bearer, const char *body, char *buf, int cap) {
   xSemaphoreTake(net_tls_mx, portMAX_DELAY);
+  char resolved[240], host_hdr[80];
+  net_resolve_local(url, resolved, sizeof(resolved), host_hdr, sizeof(host_hdr));
   esp_http_client_config_t c = {};
-  c.url = url, c.timeout_ms = 8000, c.crt_bundle_attach = esp_crt_bundle_attach, c.buffer_size = 2048;
+  c.url = resolved, c.timeout_ms = 8000, c.crt_bundle_attach = esp_crt_bundle_attach, c.buffer_size = 2048;
   c.method = post ? HTTP_METHOD_POST : HTTP_METHOD_GET;
   esp_http_client_handle_t h = esp_http_client_init(&c);
   int st = -1;
   if (h) {
     static char auth[320];  // this task holds net_tls_mx: one at a time
+    if (host_hdr[0]) esp_http_client_set_header(h, "Host", host_hdr);
     if (bearer && *bearer) snprintf(auth, sizeof(auth), "Bearer %s", bearer), esp_http_client_set_header(h, "Authorization", auth);
     const int bl = body ? strlen(body) : 0;
     if (body) esp_http_client_set_header(h, "Content-Type", "application/json");

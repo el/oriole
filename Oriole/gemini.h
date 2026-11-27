@@ -128,7 +128,7 @@ static void ai_fail(const char *fmt, ...) {
 static volatile uint32_t ai_prebuf = AI_PREBUF;
 static volatile uint32_t ai_gaps;  // the reply ran dry mid-turn (a gap is a click)
 static volatile uint32_t ai_chime_until;  // the timer's alarm (apps.h): beeps instead of the reply until then (millis)
-static volatile uint8_t ai_chime_mode;    // 0 — the alarm, 1 — a notification's ding (apps.h), 2 — a tone (games.h)
+static volatile uint8_t ai_chime_mode;    // 0 alarm, 1 notif ding, 2 tone (games.h), 3 ringtone (call), 4 find-me alert
 static volatile uint16_t ai_tone_hz = 440;  // mode 2's pitch
 
 static int ai_chime(int16_t *out, int n) {  // two short 880 Hz beeps a second, the edges softened (no clicks)
@@ -138,6 +138,29 @@ static int ai_chime(int16_t *out, int n) {  // two short 880 Hz beeps a second, 
     for (int i = 0; i < n; i++, pos++) {
       const float env = fminf(1, pos / 150.0f);
       out[i] = (int16_t)(7000 * env * sinf(2 * ORIOLE_PI * ai_tone_hz * (pos % AI_RATE) / AI_RATE));
+    }
+    return n;
+  }
+  if (ai_chime_mode == 3) {  // incoming call ringtone: 0.75 s melodic trill, 1.05 s pause
+    const uint32_t per = AI_RATE * 18 / 10, on_len = AI_RATE * 75 / 100, step = AI_RATE / 12;
+    for (int i = 0; i < n; i++, pos++) {
+      const uint32_t t = pos % per;
+      if (t >= on_len) { out[i] = 0; continue; }
+      const uint32_t in = t % step;
+      const float f = ((t / step) & 1) ? 784.0f : 659.25f;
+      const float env = fminf(1, fminf(t, on_len - t) / 240.0f) * fminf(1, fminf(in, step - in) / 80.0f);
+      out[i] = (int16_t)(8500 * env * sinf(2 * ORIOLE_PI * f * t / AI_RATE));
+    }
+    return n;
+  }
+  if (ai_chime_mode == 4) {  // Find Oriole beacon: rapid bright ascending tri-tone every 0.75 s
+    const uint32_t per = AI_RATE * 75 / 100, note = AI_RATE * 14 / 100, gap = AI_RATE * 18 / 100;
+    for (int i = 0; i < n; i++, pos++) {
+      const uint32_t t = pos % per, idx = t / gap, in = t % gap;
+      if (idx >= 3 || in >= note) { out[i] = 0; continue; }
+      const float f = idx == 0 ? 880.0f : idx == 1 ? 1174.66f : 1567.98f;
+      const float env = fminf(1, fminf(in, note - in) / 100.0f);
+      out[i] = (int16_t)(10500 * env * sinf(2 * ORIOLE_PI * f * in / AI_RATE));
     }
     return n;
   }

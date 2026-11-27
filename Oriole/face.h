@@ -20,6 +20,8 @@
 // Commands: fx N (another transition 0..2 until a reboot, to compare), tick [N] (the clock N minutes ahead), day (a day
 // ahead). Included from Oriole.ino after weather.h.
 
+#include <mbedtls/base64.h>
+
 #define FACE_DATE 0xC2C3CB  // the date: light gray with a cool tint
 #define FACE_WHITE 0xF8F7F9
 #define FACE_PILL 0x2D2F2F
@@ -58,9 +60,11 @@ static inline float fsc(float v) {
 //   Utility    — Analog with two dials under the hands (the battery, the weather) and the date at 12
 // Always On (power.h) shows each one dim, without seconds, rings and dials.
 enum : uint8_t { FS_CLASSIC, FS_SIMPLE, FS_TIME, FS_ANALOG, FS_STACKED, FS_ARCS, FS_CONCENTRIC, FS_ACCENT, FS_MODULAR,
-                 FS_UTILITY, FS_N };
+                 FS_UTILITY, FS_PHOTO, FS_N };
 static const char *const FACE_STYLE[FS_N] = {"Classic", "Simple", "Time only", "Analog",  "Stacked",
-                                             "Arcs",    "Concentric", "Accent", "Modular", "Utility"};
+                                             "Arcs",    "Concentric", "Accent", "Modular", "Utility", "Photo"};
+enum : uint8_t { COMP_BATT, COMP_WX, COMP_PHONE, COMP_EVENT, COMP_TIMER, COMP_HOME, COMP_NOTIF, COMP_N };
+static const char *const COMP_NAME[COMP_N] = {"Device", "Weather", "Phone", "Next event", "Timer", "Home", "Alerts"};
 static bool face_analog(int st) {
   return st == FS_ANALOG || st == FS_UTILITY || st == FS_ACCENT;
 }
@@ -72,13 +76,104 @@ static const uint32_t FACE_COLOR[5] = {FACE_WHITE, 0xA8C7FA, 0xFFC56B, 0x8BE3B9,
 // From apps.h (the timer): shown on the face; the timer also wakes the board (power.h)
 static float timer_face_fraction();    // what is left of the timer, 0..1 (−1 — none running)
 static int32_t timer_ms_left();        // until it rings, ms (−1 — not running)
-// From apps.h (the iPhone, over Bluetooth): what plays — "Title - Artist" fitted to w (nullptr: nothing plays),
-// how many notifications came since the Notifications screen was opened, and the Music screen over the face
+// From apps.h / home.h: phone status and custom complication values
 static const char *face_now_playing(float w);
 static int face_unread();
 static int face_phone_batt();  // %, −1 — not known
 static void face_open_music(float y);
+static bool face_next_event_dial(char *val, size_t vn, char *lab, size_t ln);
+static bool face_home_dial(char *val, size_t vn, char *lab, size_t ln);
 static bool face_panel_swipe(OrioleFinger &f);  // panels.h: Quick settings, Tiles
+
+// ---------- Photo Watch Face (233×233 circular RGB565 in PSRAM, scaled 2× to 466×466; persisted to /photo.bin) ----------
+#define PHOTO_DIM 233
+#define PHOTO_BYTES (PHOTO_DIM * PHOTO_DIM * 2)
+#define PHOTO_MAGIC 0x314F4850u  // "PHO1"
+struct PhotoData {
+  uint16_t px[PHOTO_DIM * PHOTO_DIM];
+  uint8_t alpha[PHOTO_DIM * ((PHOTO_DIM + 1) / 2)];
+  uint8_t ext[PHOTO_DIM * 2];
+};
+static PhotoData &ph_data = psram_new<PhotoData>();
+static OrioleImage ph_img[2];  // ping-pong pointer so oriole_item_commit detects an updated image
+static volatile uint8_t ph_slot;
+static volatile bool ph_has;
+static volatile uint8_t ph_fs_req;  // 0 none, 1 save to /photo.bin, 2 remove /photo.bin
+static uint16_t *ph_stage;
+static size_t ph_off;
+static OrioleItem fc_photo, fc_photo_scrim, fc_photo_hint;
+static TaskHandle_t hist_task_h_fwd();  // history.h: wake its task to save/remove /photo.bin
+
+static void photo_init_mask() {
+  const int stride = (PHOTO_DIM + 1) / 2;
+  memset(ph_data.alpha, 0, sizeof(ph_data.alpha));
+  const float c = PHOTO_DIM * 0.5f, R = PHOTO_DIM * 0.5f - 0.5f;
+  for (int y = 0; y < PHOTO_DIM; y++) {
+    int e0 = PHOTO_DIM, e1 = -1;
+    const float dy = y + 0.5f - c;
+    for (int x = 0; x < PHOTO_DIM; x++) {
+      const float dx = x + 0.5f - c, d = sqrtf(dx * dx + dy * dy);
+      const int a = (int)lroundf(oriole_clamp01(R - d + 0.5f) * 15.0f);
+      if (!a) continue;
+      ph_data.alpha[y * stride + (x >> 1)] |= (x & 1) ? a : (a << 4);
+      if (x < e0) e0 = x;
+      e1 = x;
+    }
+    ph_data.ext[2 * y] = e1 < 0 ? 1 : (uint8_t)e0;
+    ph_data.ext[2 * y + 1] = e1 < 0 ? 0 : (uint8_t)e1;
+  }
+  for (int i = 0; i < 2; i++) ph_img[i] = {PHOTO_DIM, PHOTO_DIM, ph_data.px, ph_data.alpha, ph_data.ext};
+}
+
+static void photo_cmd(const char *a) {
+  if (!strncmp(a, "begin ", 6)) {
+    const size_t sz = (size_t)atol(a + 6);
+    if (sz != PHOTO_BYTES) return (void)Serial.printf("ERR photo expected %u bytes\n", (unsigned)PHOTO_BYTES);
+    if (!ph_stage) ph_stage = (uint16_t *)heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM);
+    if (!ph_stage) return (void)Serial.println("ERR photo no memory");
+    ph_off = 0;
+    Serial.println("OK photo");
+  } else if (!strncmp(a, "data ", 5)) {
+    if (!ph_stage) return (void)Serial.println("ERR photo not started");
+    const char *b64 = a + 5;
+    size_t got = 0;
+    const size_t rem = PHOTO_BYTES - ph_off;
+    if (mbedtls_base64_decode((unsigned char *)ph_stage + ph_off, rem, &got, (const unsigned char *)b64, strlen(b64)) != 0)
+      return (void)Serial.println("ERR photo bad data");
+    ph_off += got;
+    Serial.println("OK photo");
+  } else if (!strcmp(a, "end")) {
+    if (!ph_stage || ph_off != PHOTO_BYTES) return (void)Serial.printf("ERR photo incomplete (%u/%u)\n", (unsigned)ph_off, (unsigned)PHOTO_BYTES);
+    memcpy(ph_data.px, ph_stage, PHOTO_BYTES);
+    ph_slot ^= 1, ph_has = true, ph_fs_req = 1;
+    oriole_damage_all();
+    if (TaskHandle_t h = hist_task_h_fwd()) xTaskNotifyGive(h);
+    LOG("photo: uploaded (%u bytes)\n", (unsigned)PHOTO_BYTES);
+    Serial.println("OK photo_saved");
+  } else if (!strcmp(a, "clear")) {
+    ph_has = false, ph_slot ^= 1, ph_fs_req = 2;
+    oriole_damage_all();
+    if (TaskHandle_t h = hist_task_h_fwd()) xTaskNotifyGive(h);
+    LOG("photo: cleared\n");
+    Serial.println("OK photo_cleared");
+  } else {
+    Serial.printf("photo: %s (%dx%d)\n", ph_has ? "set" : "none", PHOTO_DIM, PHOTO_DIM);
+  }
+}
+
+static int face_dial_get(int slot) {  // Modular/Utility dial 0..2 from cfg.face_dials ("0,1,2")
+  int d[3] = {COMP_BATT, COMP_WX, COMP_PHONE};
+  sscanf(cfg.face_dials, "%d,%d,%d", &d[0], &d[1], &d[2]);
+  return constrain(d[constrain(slot, 0, 2)], 0, COMP_N - 1);
+}
+
+static void face_dial_set(int slot, int comp) {
+  int d[3] = {face_dial_get(0), face_dial_get(1), face_dial_get(2)};
+  d[constrain(slot, 0, 2)] = constrain(comp, 0, COMP_N - 1);
+  char s[16];
+  snprintf(s, sizeof(s), "%d,%d,%d", d[0], d[1], d[2]);
+  cfg_ui_set_str("face_dials", s);
+}
 static OrioleItem fc_song, fc_unread;
 static float fc_song_y = -1;  // where the song line is now (−1 — none)
 static OrioleItem fc_timer;
@@ -96,7 +191,7 @@ static OrioleItem fc_day;                                      // Analog: "THU 2
 static OrioleItem fc_cc[2], fc_acc;                            // Concentric: the minutes' and hours' rings; Accent: the screen
 struct FcDials {  // Modular, Utility: a ring each, its value inside, a word under it (in PSRAM)
   OrioleItem ring[3], val[3], lab[3];
-  char val_s[3][8], lab_s[3][12];
+  char val_s[3][12], lab_s[3][16];
 };
 static FcDials &fcd = psram_new<FcDials>();
 static char fc_bat_s[40], fc_day_s[12];
@@ -226,7 +321,8 @@ static void face_build() {
   fc_style_dy[0] = 0, fc_style_dy[1] = mid - (FACE_DATE_Y - hd / 2 + FACE_TIME_Y + ht / 2) / 2;
   fc_style_dy[2] = mid - FACE_TIME_Y;
   fc_style_dy[FS_ANALOG] = fc_style_dy[FS_STACKED] = fc_style_dy[FS_UTILITY] = 0;
-  fc_style_dy[FS_ARCS] = fc_style_dy[FS_CONCENTRIC] = fc_style_dy[FS_ACCENT] = fc_style_dy[FS_MODULAR] = fc_style_dy[FS_SIMPLE];
+  fc_style_dy[FS_ARCS] = fc_style_dy[FS_CONCENTRIC] = fc_style_dy[FS_ACCENT] = fc_style_dy[FS_MODULAR] = fc_style_dy[FS_PHOTO] = fc_style_dy[FS_SIMPLE];
+  photo_init_mask();
   // Stacked: the date, the hours, the minutes — the block centered as the others
   fc_digit_h = ht;
   const float top = mid - (hd + 24 + ht + 18 + ht) / 2;
@@ -240,6 +336,7 @@ static void face_build() {
   oriole_command("fx", [](const char *a) { fc_cmd_fx = atoi(a); });
   oriole_command("tick", [](const char *a) { fc_cmd_shift = 60 * (*a ? atoi(a) : 1); });
   oriole_command("day", [](const char *) { fc_cmd_shift = 86400; });
+  oriole_command("photo", photo_cmd);
 }
 
 // Every frame, whatever is on screen: the clock and the date, the rolls and the icon spring
@@ -332,6 +429,67 @@ static void fc_dial(int i, float x, float y, float rv, uint32_t rc, const char *
   fc_commit(fcd.val[i], v), fc_commit(fcd.lab[i], v);
 }
 
+// Render one configurable complication into dial slot i (Modular: 3 dials with labels; Utility: 2 dials)
+static void fc_comp_dial(int i, int comp, float x, float y, bool show_lab, float a, const OrioleView &v) {
+  float rv = -1;
+  uint32_t rc = 0x8AB4F8;
+  char val[12] = "--", lab[16] = "";
+  switch (comp) {
+    case COMP_BATT: {
+      const OrioleBattery bb = oriole_battery();
+      const int wp = bb.ok ? bb.percent : -1;
+      snprintf(val, sizeof(val), wp >= 0 ? "%d%%" : "--", wp);
+      rv = wp >= 0 ? wp / 100.0f : 0, rc = 0x5CF08A;
+      strcpy(lab, "Device");
+      break;
+    }
+    case COMP_WX: {
+      static const char *const WORD[4] = {"Partly", "Clear", "Cloudy", "Rain"};
+      if (wx_ok[0]) snprintf(val, sizeof(val), "%d°", wx_days[0].now);
+      else strcpy(val, "--°");
+      strcpy(lab, wx_ok[0] ? WORD[wx_days[0].kind & 3] : "Weather");
+      break;
+    }
+    case COMP_PHONE: {
+      const int ip = face_phone_batt();
+      snprintf(val, sizeof(val), ip >= 0 ? "%d%%" : "--", ip);
+      rv = ip >= 0 ? ip / 100.0f : -1, rc = 0x8AB4F8;
+      strcpy(lab, "Phone");
+      break;
+    }
+    case COMP_EVENT: {
+      const bool ok = face_next_event_dial(val, sizeof(val), lab, sizeof(lab));
+      rv = ok ? 1.0f : -1, rc = 0x8AB4F8;
+      break;
+    }
+    case COMP_TIMER: {
+      const int32_t ms = timer_ms_left();
+      if (ms >= 0) {
+        const int s = (ms + 999) / 1000;
+        snprintf(val, sizeof(val), s >= 60 ? "%dm" : "%ds", s >= 60 ? (s + 59) / 60 : s);
+        rv = timer_face_fraction(), rc = 0xFFC56B;
+      } else {
+        strcpy(val, "Off");
+      }
+      strcpy(lab, "Timer");
+      break;
+    }
+    case COMP_HOME: {
+      const bool on = face_home_dial(val, sizeof(val), lab, sizeof(lab));
+      rv = on ? 1.0f : -1, rc = 0xFFB74D;
+      break;
+    }
+    case COMP_NOTIF: {
+      const int u = face_unread();
+      snprintf(val, sizeof(val), "%d", u);
+      rv = u > 0 ? 1.0f : -1, rc = 0x8AB4F8;
+      strcpy(lab, "Alerts");
+      break;
+    }
+  }
+  fc_dial(i, x, y, rv, rc, val, show_lab ? lab : nullptr, a, v);
+}
+
 static void face_layout(const OrioleView &v0) {
   const float pk = oriole_clamp01(fc_pick.x);
   OrioleView v = v0;  // in the picker the whole face shrinks into its ring
@@ -341,6 +499,19 @@ static void face_layout(const OrioleView &v0) {
   const uint32_t col = FACE_COLOR[constrain(cfg.face_color, 0, 4)];
   const float dy = fc_dy.x, da = oriole_clamp01(fc_date_a.x), pa = oriole_clamp01(fc_pill_a.x);
   if (fabsf(fc_dy.v) > 0.01f) oriole_subpixel = true;  // gliding: letters at fractions of a pixel, or they shiver
+  // Photo watch face background (233×233 circular image scaled 2×) + soft dark scrim behind the clock
+  const bool photo_on = st == FS_PHOTO && ph_has && !fc_night_on;
+  fc_photo.kind = HI_IMAGE, fc_photo.image = &ph_img[ph_slot], fc_photo.x = CX, fc_photo.y = CX;
+  fc_photo.scale = 2.0f, fc_photo.alpha = photo_on ? 1 : 0, fc_photo.on_black = true;
+  oriole_view_commit(fc_photo, v);
+  fc_photo_scrim.kind = HI_RRECT, fc_photo_scrim.x = CX, fc_photo_scrim.y = 216, fc_photo_scrim.w = 382, fc_photo_scrim.h = 214;
+  fc_photo_scrim.r = 56, fc_photo_scrim.scale = 1, fc_photo_scrim.color = 0x000000;
+  fc_photo_scrim.alpha = photo_on ? 0.44f : 0, fc_photo_scrim.on_black = false;
+  oriole_view_commit(fc_photo_scrim, v);
+  text_mid(fc_photo_hint, t20, "Upload a photo in the controller", fc_mid_bat, CX, 344, 1, DIM,
+           st == FS_PHOTO && !ph_has ? 1 : 0, &oriole_black);
+  fc_photo_hint.on_black = true;
+  fc_commit(fc_photo_hint, v);
   // Arcs: the date, the clock and the battery a little smaller, inside the rings
   OrioleView vd = v;
   if (st == FS_ARCS) vd.s *= 0.84f;
@@ -349,16 +520,18 @@ static void face_layout(const OrioleView &v0) {
   if (st == FS_ARCS) ts = ds = 0.84f;
   if (st == FS_CONCENTRIC) ts = ds = 0.7f;
   if (st == FS_MODULAR) ts = 0.78f, ds = 0.8f, time_y = CX + (176 - CX) / ts, date_y = CX + (78 - CX) / ds;
+  if (st == FS_PHOTO) ts = 0.82f, ds = 0.88f, date_y = CX + (152 - CX) / ds, time_y = CX + (246 - CX) / ts;
   OrioleView vt = v, vdt = v;
   vt.s *= ts, vdt.s *= ds;
-  const bool digital = st <= FS_TIME || st == FS_ARCS || st == FS_CONCENTRIC || st == FS_MODULAR;
-  oriole_roll_layout(r_date, CX, date_y, fnc(FACE_DATE), !face_analog(st) && da > 0.01f ? da : 0, &oriole_black, vdt);
+  const bool digital = st <= FS_TIME || st == FS_ARCS || st == FS_CONCENTRIC || st == FS_MODULAR || st == FS_PHOTO;
+  const OrioleItem *roll_bg = photo_on ? nullptr : &oriole_black;
+  oriole_roll_layout(r_date, CX, date_y, fnc(photo_on ? FACE_WHITE : FACE_DATE), !face_analog(st) && da > 0.01f ? da : 0, roll_bg, vdt);
   // Accent: the whole screen in the clock's color, under the ticks and the hands
   const bool acc = st == FS_ACCENT;
   fc_acc.kind = HI_CIRCLE, fc_acc.x = CX, fc_acc.y = CX, fc_acc.r = CX, fc_acc.scale = 1, fc_acc.color = col;
   fc_acc.alpha = acc ? 1 : 0, fc_acc.on_black = true;
   fc_commit(fc_acc, v);
-  oriole_roll_layout(r_time, CX, time_y, fnc(col), digital ? 1 : 0, &oriole_black, vt);
+  oriole_roll_layout(r_time, CX, time_y, fnc(col), digital ? 1 : 0, roll_bg, vt);
   // Concentric: the minutes outside, the hours inside (the hours' ring in the clock's color at half its brightness)
   for (int i = 0; i < 2; i++) {
     OrioleItem &r = fc_cc[i];
@@ -387,24 +560,17 @@ static void face_layout(const OrioleView &v0) {
            acc ? &fc_acc : &oriole_black);
   fc_day.on_black = !acc;
   fc_commit(fc_day, v);
-  // Modular: three dials under the clock; Utility: two beside the middle (under the hands)
+  // Modular: three configurable dials under the clock; Utility: two beside the middle (under the hands)
   {
-    const OrioleBattery bb = oriole_battery();
-    const int wp = bb.ok ? bb.percent : -1, ip = face_phone_batt();
-    static const char *const WORD[4] = {"Partly", "Clear", "Cloudy", "Rain"};
-    char w[8], t[8], p[8];
-    snprintf(w, sizeof(w), wp >= 0 ? "%d%%" : "--", wp), snprintf(p, sizeof(p), ip >= 0 ? "%d%%" : "--", ip);
-    if (wx_ok[0]) snprintf(t, sizeof(t), "%d°", wx_days[0].now);
-    else strcpy(t, "--°");
     const bool mod = st == FS_MODULAR;
-    const float ma = mod ? 1 : 0, ua = util ? 1 : 0, wv = wp >= 0 ? wp / 100.0f : 0;
+    const float ma = mod ? 1 : 0, ua = util ? 1 : 0;
     if (mod) {
-      fc_dial(0, CX - 110, 316, wv, 0x5CF08A, w, "Device", ma, v);
-      fc_dial(1, CX, 316, -1, 0, t, wx_ok[0] ? WORD[wx_days[0].kind & 3] : "Weather", ma, v);
-      fc_dial(2, CX + 110, 316, ip >= 0 ? ip / 100.0f : -1, 0x8AB4F8, p, "Phone", ma, v);
+      fc_comp_dial(0, face_dial_get(0), CX - 110, 316, true, ma, v);
+      fc_comp_dial(1, face_dial_get(1), CX, 316, true, ma, v);
+      fc_comp_dial(2, face_dial_get(2), CX + 110, 316, true, ma, v);
     } else {
-      fc_dial(0, CX - 100, CX, wv, 0x5CF08A, w, nullptr, ua, v);
-      fc_dial(1, CX + 100, CX, -1, 0, t, nullptr, ua, v);
+      fc_comp_dial(0, face_dial_get(0), CX - 100, CX, false, ua, v);
+      fc_comp_dial(1, face_dial_get(1), CX + 100, CX, false, ua, v);
       fc_dial(2, CX, CX, 0, 0, "", nullptr, 0, v);
     }
   }
@@ -425,15 +591,15 @@ static void face_layout(const OrioleView &v0) {
   text_mid(fc_bat, t20, fc_bat_s, fc_mid_bat, CX, FACE_TIME_Y + dy + fc_digit_h / 2 + 40, 1, DIM, ra, &oriole_black);
   fc_bat.on_black = true;
   fc_commit(fc_bat, vd);
-  // Any style: what plays on the iPhone, one dim line where the style leaves room (a tap opens Music)
-  static const float SONG_Y[FS_N] = {428, 402, 402, 342, 66, 0, 342, 342, -1, 342};  // −1 — no room
+  // Any style: what plays on the phone, one dim line where the style leaves room (a tap opens Music)
+  static const float SONG_Y[FS_N] = {428, 402, 402, 342, 66, 0, 342, 342, -1, 342, 402};  // −1 — no room
   const float sy = st == FS_ARCS ? FACE_TIME_Y + dy + fc_digit_h / 2 + 68 : SONG_Y[st];
   const char *song = face_now_playing(st == FS_CLASSIC ? 250 : st == FS_ARCS ? 230 : 290);
   if (sy < 0) song = nullptr;
   fc_song_y = song ? (st == FS_ARCS ? oriole_view_y(vd, sy) : sy) : -1;
-  text_mid(fc_song, t20, song ? song : "", fc_mid_bat, CX, sy, 1, acc ? FC_INK : 0xA8C7FA, song ? 1 : 0,
-           acc ? &fc_acc : &oriole_black);
-  fc_song.on_black = !acc;
+  text_mid(fc_song, t20, song ? song : "", fc_mid_bat, CX, sy, 1, acc ? FC_INK : photo_on ? FACE_WHITE : 0xA8C7FA, song ? 1 : 0,
+           acc ? &fc_acc : photo_on ? nullptr : &oriole_black);
+  fc_song.on_black = !acc && !photo_on;
   fc_commit(fc_song, st == FS_ARCS ? vd : v);
   // New notifications: a blue dot at the bottom edge, until the Notifications screen is opened
   fc_unread.kind = HI_CIRCLE, fc_unread.x = CX, fc_unread.y = 457, fc_unread.r = 6, fc_unread.scale = 1;
@@ -475,13 +641,14 @@ static void face_pick_layout(const OrioleView &v) {  // over the shrunk face: a 
   oriole_view_commit(fc_pick_name, v);
   for (int i = 0; i < FS_N; i++) {
     OrioleItem &d = fc_pick_dot[i];
-    d.kind = HI_CIRCLE, d.x = CX + (i - (FS_N - 1) / 2.0f) * 16, d.y = 446, d.r = i == face_style() ? 4.5f : 3;
+    d.kind = HI_CIRCLE, d.x = CX + (i - (FS_N - 1) / 2.0f) * 14, d.y = 446, d.r = i == face_style() ? 4.5f : 3;
     d.scale = 1, d.color = i == face_style() ? TEXT : 0x5F6368, d.alpha = a > 0.02f ? a : 0, d.on_black = true;
     oriole_view_commit(d, v);
   }
 }
 
 static void face_draw() {
+  oriole_item_draw(fc_photo), oriole_item_draw(fc_photo_scrim), oriole_item_draw(fc_photo_hint);
   oriole_item_draw(fc_acc), oriole_item_draw(fc_cc[0]), oriole_item_draw(fc_cc[1]);
   for (int i = 0; i < 3; i++) oriole_item_draw(fcd.ring[i]), oriole_item_draw(fcd.val[i]), oriole_item_draw(fcd.lab[i]);
   oriole_item_draw(fc_ring_s), oriole_item_draw(fc_ring_b), oriole_item_draw(fc_bat);

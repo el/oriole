@@ -25,6 +25,9 @@ static portMUX_TYPE hist_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t hist_ver;  // bumped on every change: the screen takes a new copy
 static volatile bool hist_unsaved;
 static TaskHandle_t hist_task_h;
+static TaskHandle_t hist_task_h_fwd() {
+  return hist_task_h;
+}
 
 static bool ai_busy();  // gemini.h
 
@@ -64,9 +67,38 @@ static void hist_task(void *) {
   }
   if (f) f.close();
   LOG("history: %lu answers\n", (unsigned long)hist.count);
+  // Load custom photo watch face (/photo.bin) from LittleFS if present
+  {
+    File pf = LittleFS.open("/photo.bin", "r");
+    struct { uint32_t magic; uint16_t w, h; } hdr;
+    if (pf && pf.size() == (size_t)(sizeof(hdr) + PHOTO_BYTES) && pf.read((uint8_t *)&hdr, sizeof(hdr)) == sizeof(hdr) &&
+        hdr.magic == PHOTO_MAGIC && hdr.w == PHOTO_DIM && hdr.h == PHOTO_DIM) {
+      if (pf.read((uint8_t *)ph_data.px, PHOTO_BYTES) == PHOTO_BYTES) {
+        ph_slot ^= 1, ph_has = true;
+        LOG("photo: loaded from flash (%dx%d)\n", PHOTO_DIM, PHOTO_DIM);
+      }
+    }
+    if (pf) pf.close();
+  }
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
-    if (!hist_unsaved || ai_busy()) continue;  // quiet first: the speaker must not skip
+    if (ai_busy()) continue;  // quiet first: the speaker must not skip
+    if (ph_fs_req) {
+      const uint8_t req = ph_fs_req;
+      ph_fs_req = 0;
+      if (req == 2) {
+        LittleFS.remove("/photo.bin");
+        LOG("photo: removed from flash\n");
+      } else if (req == 1) {
+        File w = LittleFS.open("/photo.bin", "w");
+        const struct { uint32_t magic; uint16_t w, h; } hdr = {PHOTO_MAGIC, PHOTO_DIM, PHOTO_DIM};
+        const bool ok = w && w.write((const uint8_t *)&hdr, sizeof(hdr)) == sizeof(hdr) &&
+                        w.write((const uint8_t *)ph_data.px, PHOTO_BYTES) == PHOTO_BYTES;
+        if (w) w.close();
+        LOG("photo: %s\n", ok ? "saved to flash" : "could not save");
+      }
+    }
+    if (!hist_unsaved) continue;
     static HistStore &copy = psram_new<HistStore>();  // the flash driver bounces PSRAM through its own buffer
     portENTER_CRITICAL(&hist_mux);
     hist.magic = HIST_MAGIC, copy = hist, hist_unsaved = false;

@@ -1,7 +1,7 @@
 // status.h — the `status` command for the web controller (STATUS {json}: Wi-Fi, clock, assistant, weather, battery,
 // memory) and what the app does when a setting changes (config.h calls cfg_changed). Included from Oriole.ino last.
 
-#define ORIOLE_VERSION "2.1.0"  // the release (docs/firmware/latest.json says which one the controller offers)
+#define ORIOLE_VERSION "2.2.0"  // the release (docs/firmware/latest.json says which one the controller offers)
 
 static void status_cmd(const char *) {
   JBuf j;
@@ -54,6 +54,7 @@ static void status_cmd(const char *) {
   j.key("heap"), j.f("%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   j.key("heap_min"), j.f("%u", (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
   j.key("psram"), j.f("%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+  j.key("photo"), j.put(ph_has ? "true" : "false");
   j.put("}");
   j.line("STATUS");
 }
@@ -63,6 +64,7 @@ static void cfg_changed(const char *name) {  // from loop(), right after `set` s
   else if (!strcmp(name, "mic_gain")) oriole_mic_gain(cfg.gain);
   else if (!strcmp(name, "mic_channel")) oriole_mic_channel(cfg.mic_ch);
   else if (!strcmp(name, "tz")) net_apply_tz();
+  else if (!strcmp(name, "tiles")) tiles_parse();
   else if (!strncmp(name, "wx_", 3)) wx_cmd_update = true, xTaskNotifyGive(wx_task_h);
   else if (!strcmp(name, "bt_on")) bt_apply();
   else if (!strcmp(name, "bt_gb")) bt_restart();

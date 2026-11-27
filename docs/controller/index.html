@@ -84,6 +84,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .banner b { color: var(--text); }
 .wx { display: flex; gap: 8px; flex-wrap: wrap; }
 .wx span { background: var(--panel2); border-radius: 8px; padding: 3px 8px; font-size: 13px; }
+.photo-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+#photo-cv { width: 196px; height: 196px; border-radius: 50%; background: #000; border: 1px solid var(--line); cursor: grab; touch-action: none; flex-shrink: 0; }
+#photo-cv:active { cursor: grabbing; }
+.photo-ctrl { flex: 1 1 200px; display: grid; gap: 10px; min-width: 0; }
+.tile-list { display: grid; gap: 8px; }
+.tile-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); }
+.tile-row .name { flex: 1; font-size: 14px; }
+.tile-row button { padding: 3px 10px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -271,8 +279,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
             <option value="5">Arcs: seconds and battery rings</option>
             <option value="6">Concentric: hours and minutes as rings</option>
             <option value="7">Accent: the clock on a colored disc</option>
-            <option value="8">Modular: clock over battery, weather, phone</option>
-            <option value="9">Utility: analog with dials</option>
+            <option value="8">Modular: clock over three customizable dials</option>
+            <option value="9">Utility: analog with two customizable dials</option>
+            <option value="10">Photo: custom circular background image</option>
           </select>
         </label>
         <label>Clock color
@@ -284,10 +293,76 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
             <option value="4">Rose</option>
           </select>
         </label>
+        <label>Dial 1 (Left · Modular &amp; Utility)
+          <select data-dial="0">
+            <option value="0">Device battery</option>
+            <option value="1">Weather</option>
+            <option value="2">Phone battery</option>
+            <option value="3">Next calendar event</option>
+            <option value="4">Timer</option>
+            <option value="5">Home Assistant</option>
+            <option value="6">Unread alerts</option>
+          </select>
+        </label>
+        <label>Dial 2 (Center / Utility Right)
+          <select data-dial="1">
+            <option value="0">Device battery</option>
+            <option value="1">Weather</option>
+            <option value="2">Phone battery</option>
+            <option value="3">Next calendar event</option>
+            <option value="4">Timer</option>
+            <option value="5">Home Assistant</option>
+            <option value="6">Unread alerts</option>
+          </select>
+        </label>
+        <label>Dial 3 (Right · Modular)
+          <select data-dial="2">
+            <option value="0">Device battery</option>
+            <option value="1">Weather</option>
+            <option value="2">Phone battery</option>
+            <option value="3">Next calendar event</option>
+            <option value="4">Timer</option>
+            <option value="5">Home Assistant</option>
+            <option value="6">Unread alerts</option>
+          </select>
+        </label>
       </div>
       <div class="actions">
         <button id="btn-time">Set time from this computer</button>
         <button class="primary" data-save="clock">Save</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Photo watch face</h2>
+      <p class="sub">Pick a photo, drag to position and zoom into the circle, then upload it to Oriole's flash (saved across restarts).</p>
+      <div class="photo-wrap">
+        <canvas id="photo-cv" width="233" height="233"></canvas>
+        <div class="photo-ctrl">
+          <input type="file" id="photo-file" accept="image/*">
+          <label>Zoom
+            <span class="range"><input type="range" id="photo-zoom" min="1" max="3" step="0.02" value="1"><output>1.0×</output></span>
+          </label>
+          <label>Brightness (dim for readable text)
+            <span class="range"><input type="range" id="photo-dim" min="35" max="100" step="5" value="80"><output>80%</output></span>
+          </label>
+          <label class="check"><input type="checkbox" id="photo-activate" checked> Switch to Photo face after upload</label>
+        </div>
+      </div>
+      <div class="fw-bar" id="photo-bar" hidden><div id="photo-fill" style="height:100%;width:0;background:var(--accent);transition:width .1s"></div></div>
+      <p class="hint" id="photo-msg"></p>
+      <div class="actions">
+        <button id="btn-photo-clear">Remove photo</button>
+        <button class="primary" id="btn-photo-upload" disabled>Upload photo</button>
+      </div>
+    </section>
+
+    <section class="card" data-section="tiles">
+      <h2>Tiles</h2>
+      <p class="sub">Choose which tiles appear when you swipe left on the clock face, and reorder them.</p>
+      <div class="tile-list" id="tile-list"></div>
+      <div class="actions">
+        <button class="primary" data-save="tiles">Save</button>
       </div>
     </section>
 
@@ -306,16 +381,16 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="home">
       <h2>Home Assistant</h2>
-      <p class="sub">The Home app switches these. The address with its IP (the device does not resolve .local names), a long-lived access token (your Home Assistant profile, Security), and the entities, separated by semicolons.</p>
+      <p class="sub">Supports IP or .local mDNS addresses (e.g. homeassistant.local). Lights open a dimmer slider, climate entities open a thermostat slider, sensors show live readings on cards and the Home tile.</p>
       <div class="grid">
         <label>Address
-          <input type="text" data-key="ha_url" spellcheck="false" placeholder="http://192.168.1.20:8123">
+          <input type="text" data-key="ha_url" spellcheck="false" placeholder="http://homeassistant.local:8123">
         </label>
         <label>Access token
           <input type="password" data-key="ha_token" data-secret autocomplete="off" spellcheck="false" placeholder="not set">
         </label>
-        <label>Entities
-          <input type="text" data-key="ha_items" spellcheck="false" placeholder="light.kitchen;switch.fan;scene.movie">
+        <label class="full">Entities (separated by semicolons)
+          <input type="text" data-key="ha_items" spellcheck="false" placeholder="light.kitchen;climate.living_room;sensor.indoor_temp;scene.movie">
         </label>
       </div>
       <div class="actions">
@@ -325,13 +400,16 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card">
       <h2>Device</h2>
-      <p class="sub">Update installs the newest Oriole from this site over USB and keeps your settings. The device restarts when it is done.</p>
+      <p class="sub">Update installs the newest Oriole from this site over USB and keeps your settings. Back up your settings before a fresh install to restore Wi-Fi, keys, weather, calendar, and Home Assistant in one click.</p>
       <dl class="kv"><dt>On the device</dt><dd id="fw-watch">not connected</dd><dt>Newest</dt><dd id="fw-latest">checking…</dd></dl>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="fw-full"> Fresh install: also erase all settings (Wi-Fi, keys, pairing, scores)</label>
       <div class="fw-bar" id="fw-bar" hidden><div id="fw-fill"></div></div>
       <p class="hint" id="fw-msg"></p>
       <div class="actions" style="justify-content:flex-start">
         <button class="primary" id="btn-update">Update firmware</button>
+        <button id="btn-backup">Backup settings</button>
+        <button id="btn-restore">Restore settings</button>
+        <input type="file" id="restore-file" accept=".json,application/json" hidden>
         <button data-cmd="reboot">Restart device</button>
         <button id="btn-theme">Theme</button>
       </div>
@@ -377,7 +455,8 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 let port = null, reader = null, writer = null, pollTimer = null, cfg = {}, lastStatus = null, fwLatest = null;
 const logLines = [];          // {text, cls}
 const MAX_LOG = 5000;
-const PROTO = /^(CFG|STATUS|SCAN|OK|ERR) /;
+const PROTO = /^(CFG|EXPORT|STATUS|SCAN|OK|ERR) /;
+let photoAck = null, exportResolve = null;
 
 // ---------- Theme ----------
 try { const t = localStorage.getItem('hw-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -578,11 +657,29 @@ setInterval(() => {
 navigator.serial?.addEventListener('disconnect', e => { if (e.target === port) disconnect(); });
 
 function onLine(line) {
+  if (line.startsWith('EXPORT ')) {
+    if (exportResolve) {
+      const fn = exportResolve; exportResolve = null;
+      try { fn(JSON.parse(line.slice(7))); } catch (e) { fn(null); }
+    }
+    return;  // never print secrets to the visible log
+  }
   if (line.startsWith('CFG ')) { try { cfg = JSON.parse(line.slice(4)); fillForm(); } catch (e) { addLog('bad CFG: ' + e.message, 'e'); } }
   else if (line.startsWith('STATUS ')) { try { showStatus(JSON.parse(line.slice(7))); } catch (e) {} }
   else if (line.startsWith('SCAN ')) { try { showScan(JSON.parse(line.slice(5))); } catch (e) {} }
-  else if (line.startsWith('OK ')) { const k = line.slice(3); if (savedKeys.has(k)) { savedKeys.delete(k); if (!savedKeys.size) { toast('Saved'); send('cfg', true); } } }
-  else if (line.startsWith('ERR ')) toast(line.slice(4));
+  else if (line.startsWith('OK ')) {
+    const k = line.slice(3);
+    if (photoAck && (k === 'photo' || k === 'photo_saved' || k === 'photo_cleared')) {
+      const fn = photoAck; photoAck = null; fn(k);
+      return;
+    }
+    if (savedKeys.has(k)) { savedKeys.delete(k); if (!savedKeys.size) { toast('Saved'); send('cfg', true); } }
+  } else if (line.startsWith('ERR ')) {
+    if (photoAck && line.startsWith('ERR photo')) {
+      const fn = photoAck; photoAck = null; fn(line);
+    }
+    toast(line.slice(4));
+  }
   if (line.startsWith('STATUS ') && !$('#show-proto').checked) { logLines.push({ text: line, cls: 'p' }); return; }
   addLog(line);
 }
@@ -637,7 +734,40 @@ function showScan(list) {
 
 // ---------- Settings form ----------
 // A field the user has edited and not saved yet keeps its value when fresh settings arrive
-document.addEventListener('input', e => { if (e.target.matches('[data-key],[data-city]')) e.target.dataset.dirty = '1'; });
+document.addEventListener('input', e => { if (e.target.matches('[data-key],[data-city],[data-dial]')) e.target.dataset.dirty = '1'; });
+const ALL_TILES = [
+  ['weather', 'Weather'], ['event', 'Calendar'], ['music', 'Music'],
+  ['timer', 'Timer'], ['home', 'Home Assistant'], ['battery', 'Battery'],
+];
+let tileOrder = ALL_TILES.map(([id]) => ({ id, on: id !== 'battery' }));
+let tilesDirty = false;
+function renderTiles() {
+  const box = $('#tile-list');
+  if (!box) return;
+  const labelOf = id => (ALL_TILES.find(x => x[0] === id) || [id, id])[1];
+  box.innerHTML = tileOrder.map((t, i) => `
+    <div class="tile-row">
+      <label class="check" style="margin:0"><input type="checkbox" data-tile-on="${i}" ${t.on ? 'checked' : ''}></label>
+      <span class="name">${labelOf(t.id)}</span>
+      <button type="button" data-tile-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" data-tile-dn="${i}" ${i === tileOrder.length - 1 ? 'disabled' : ''}>↓</button>
+    </div>`).join('');
+  for (const el of $$('[data-tile-on]', box)) el.onchange = () => {
+    const i = +el.dataset.tileOn;
+    if (!el.checked && tileOrder.filter(x => x.on).length <= 1) { el.checked = true; toast('Keep at least one tile'); return; }
+    tileOrder[i].on = el.checked; tilesDirty = true;
+  };
+  for (const el of $$('[data-tile-up]', box)) el.onclick = () => {
+    const i = +el.dataset.tileUp; if (i <= 0) return;
+    [tileOrder[i - 1], tileOrder[i]] = [tileOrder[i], tileOrder[i - 1]]; tilesDirty = true; renderTiles();
+  };
+  for (const el of $$('[data-tile-dn]', box)) el.onclick = () => {
+    const i = +el.dataset.tileDn; if (i >= tileOrder.length - 1) return;
+    [tileOrder[i + 1], tileOrder[i]] = [tileOrder[i], tileOrder[i + 1]]; tilesDirty = true; renderTiles();
+  };
+}
+renderTiles();
+
 function fillForm() {
   for (const el of $$('[data-key]')) {
     const k = el.dataset.key;
@@ -655,6 +785,17 @@ function fillForm() {
   }
   const cities = (cfg.wx_cities || '').split(';');
   for (const el of $$('[data-city]')) if (!el.dataset.dirty) el.value = (cities[+el.dataset.city] || '').trim();
+  const dials = (cfg.face_dials || '0,1,2').split(',');
+  for (const el of $$('[data-dial]')) if (!el.dataset.dirty) el.value = (dials[+el.dataset.dial] ?? el.dataset.dial).trim();
+  if (!tilesDirty && typeof cfg.tiles === 'string') {
+    const enabled = cfg.tiles.split(',').map(s => s.trim()).filter(Boolean);
+    const known = new Set(ALL_TILES.map(x => x[0]));
+    const next = [];
+    for (const id of enabled) if (known.has(id) && !next.some(x => x.id === id)) next.push({ id, on: true });
+    for (const [id] of ALL_TILES) if (!next.some(x => x.id === id)) next.push({ id, on: false });
+    tileOrder = next;
+    renderTiles();
+  }
   const tz = cfg.tz || '';
   const opt = [...$('#tz-pick').options].find(o => o.value === tz);
   $('#tz-pick').value = opt ? tz : 'custom';
@@ -686,7 +827,16 @@ function save(section) {
     const v = $$('[data-city]').map(e => e.value.replace(/;/g, ',').trim()).filter(Boolean).join(';');
     if (v !== (cfg.wx_cities || '')) changes.push(['wx_cities', v]);
   }
-  for (const el of $$('[data-key],[data-city]', card)) el.removeAttribute('data-dirty');
+  if (section === 'clock') {
+    const d = [0, 1, 2].map(i => $(`[data-dial="${i}"]`)?.value ?? String(i)).join(',');
+    if (d !== (cfg.face_dials || '0,1,2')) changes.push(['face_dials', d]);
+  }
+  if (section === 'tiles') {
+    const v = tileOrder.filter(x => x.on).map(x => x.id).join(',');
+    if (v && v !== (cfg.tiles || '')) changes.push(['tiles', v]);
+    tilesDirty = false;
+  }
+  for (const el of $$('[data-key],[data-city],[data-dial]', card)) el.removeAttribute('data-dirty');
   if (!changes.length) return toast('Nothing changed');
   for (const [k, v] of changes) { savedKeys.add(k); send(`set ${k} ${escapeValue(v)}`); }
 }
@@ -706,6 +856,160 @@ $('#cmdline').onkeydown = e => {
   else if (e.key === 'ArrowDown') { hIdx = Math.min(cmdHistory.length, hIdx + 1); $('#cmdline').value = cmdHistory[hIdx] || ''; }
 };
 $('#btn-connect').onclick = () => (port ? disconnect() : connect());
+
+// ---------- Config Backup & Restore ----------
+$('#btn-backup').onclick = async () => {
+  if (!writer) return toast('Connect the device first');
+  const data = await new Promise(resolve => {
+    exportResolve = resolve;
+    setTimeout(() => { if (exportResolve === resolve) { exportResolve = null; resolve(null); } }, 4000);
+    send('cfg export', true);
+  });
+  if (!data) return toast('Backup timed out');
+  const payload = { oriole_backup: 1, exported_at: new Date().toISOString(), settings: data };
+  const blob = new Blob([JSON.stringify(payload, null, 2) + '\n'], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `oriole-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('Settings backup downloaded');
+};
+$('#btn-restore').onclick = () => {
+  if (!writer) return toast('Connect the device first');
+  $('#restore-file').value = '';
+  $('#restore-file').click();
+};
+$('#restore-file').onchange = async e => {
+  const file = e.target.files?.[0];
+  if (!file || !writer) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    const settings = raw.settings || raw;
+    if (!settings || typeof settings !== 'object') throw new Error('Invalid backup file');
+    const entries = Object.entries(settings).filter(([k, v]) => !k.endsWith('_set') && v !== null && v !== undefined && v !== '');
+    if (!entries.length) return toast('Backup file has no settings');
+    if (!confirm(`Restore ${entries.length} settings to Oriole?`)) return;
+    for (const [k, v] of entries) {
+      const val = v === true ? '1' : v === false ? '0' : String(v);
+      savedKeys.add(k);
+      await send(`set ${k} ${escapeValue(val)}`, true);
+      await sleep(35);
+    }
+    toast(`Restored ${entries.length} settings`);
+    setTimeout(() => send('cfg', true), 400);
+  } catch (err) {
+    toast('Restore failed: ' + err.message);
+  }
+};
+
+// ---------- Photo Watch Face cropper & uploader (233×233 RGB565 -> /photo.bin) ----------
+(() => {
+  const cv = $('#photo-cv'), ctx = cv.getContext('2d'), D = 233;
+  const zIn = $('#photo-zoom'), dimIn = $('#photo-dim'), upBtn = $('#btn-photo-upload');
+  let img = null, panX = 0, panY = 0, drag = null;
+  function drawPhoto() {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, D, D);
+    if (!img) {
+      ctx.fillStyle = '#7d8490'; ctx.font = '14px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText('Pick an image', D / 2, D / 2 + 5);
+      return;
+    }
+    const z = parseFloat(zIn.value), dim = parseFloat(dimIn.value) / 100;
+    const base = Math.max(D / img.width, D / img.height) * z;
+    const w = img.width * base, h = img.height * base;
+    const maxX = Math.max(0, (w - D) / 2), maxY = Math.max(0, (h - D) / 2);
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+    ctx.save();
+    ctx.beginPath(); ctx.arc(D / 2, D / 2, D / 2, 0, Math.PI * 2); ctx.clip();
+    ctx.drawImage(img, (D - w) / 2 + panX, (D - h) / 2 + panY, w, h);
+    if (dim < 1) { ctx.fillStyle = `rgba(0,0,0,${(1 - dim).toFixed(2)})`; ctx.fillRect(0, 0, D, D); }
+    ctx.restore();
+  }
+  drawPhoto();
+  zIn.oninput = () => { zIn.nextElementSibling.value = (+zIn.value).toFixed(1) + '×'; drawPhoto(); };
+  dimIn.oninput = () => { dimIn.nextElementSibling.value = dimIn.value + '%'; drawPhoto(); };
+  cv.addEventListener('pointerdown', e => { if (!img) return; drag = [e.clientX, e.clientY, panX, panY]; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const sc = D / cv.getBoundingClientRect().width;
+    panX = drag[2] + (e.clientX - drag[0]) * sc;
+    panY = drag[3] + (e.clientY - drag[1]) * sc;
+    drawPhoto();
+  });
+  cv.addEventListener('pointerup', () => { drag = null; });
+  $('#photo-file').onchange = e => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => { img = im; panX = panY = 0; zIn.value = '1'; zIn.nextElementSibling.value = '1.0×'; upBtn.disabled = false; drawPhoto(); URL.revokeObjectURL(url); };
+    im.src = url;
+  };
+  function sendWaitPhoto(line) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { photoAck = null; reject(new Error('timeout')); }, 5000);
+      photoAck = res => { clearTimeout(t); res.startsWith('ERR') ? reject(new Error(res)) : resolve(res); };
+      send(line, true);
+    });
+  }
+  function toB64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  }
+  upBtn.onclick = async () => {
+    if (!writer) return toast('Connect the device first');
+    if (!img) return;
+    drawPhoto();
+    const rgba = ctx.getImageData(0, 0, D, D).data;
+    const buf = new Uint8Array(D * D * 2);
+    for (let i = 0, j = 0; i < D * D; i++, j += 4) {
+      const r = rgba[j] >> 3, g = rgba[j + 1] >> 2, b = rgba[j + 2] >> 3;
+      const v = (r << 11) | (g << 5) | b;
+      buf[i * 2] = v >> 8; buf[i * 2 + 1] = v & 0xFF;  // display big-endian RGB565
+    }
+    const bar = $('#photo-bar'), fill = $('#photo-fill'), msg = $('#photo-msg');
+    upBtn.disabled = true; bar.hidden = false; fill.style.width = '0%';
+    try {
+      msg.textContent = 'Starting upload…';
+      await sendWaitPhoto(`photo begin ${buf.length}`);
+      const CHUNK = 768;  // 768 raw bytes = 1024 base64 chars per line
+      for (let off = 0; off < buf.length; off += CHUNK) {
+        const slice = buf.subarray(off, Math.min(off + CHUNK, buf.length));
+        await sendWaitPhoto('photo data ' + toB64(slice));
+        const pct = Math.min(100, (off + slice.length) * 100 / buf.length);
+        fill.style.width = pct.toFixed(1) + '%';
+        msg.textContent = `Uploading… ${Math.round(pct)}%`;
+      }
+      await sendWaitPhoto('photo end');
+      await send('wake', true);
+      if ($('#photo-activate').checked) {
+        savedKeys.add('face_style');
+        await send('set face_style 10');
+      }
+      msg.textContent = 'Uploaded and saved to Oriole.';
+      toast('Photo watch face updated');
+      setTimeout(requestShot, 500);
+    } catch (err) {
+      msg.textContent = 'Upload failed: ' + err.message;
+      toast('Photo upload failed');
+    } finally {
+      upBtn.disabled = false;
+    }
+  };
+  $('#btn-photo-clear').onclick = async () => {
+    if (!writer) return toast('Connect the device first');
+    try {
+      await sendWaitPhoto('photo clear');
+      $('#photo-msg').textContent = 'Photo removed from device.';
+      toast('Photo removed');
+    } catch (err) {
+      toast('Could not remove photo');
+    }
+  };
+})();
 
 // ---------- Firmware update ----------
 // The newest release sits next to this page (../firmware/latest.json and its .bin files: the same site, so the browser

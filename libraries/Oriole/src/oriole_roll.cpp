@@ -147,7 +147,7 @@ bool oriole_roll_busy(const OrioleRoll &r) {
 static void put(OrioleItem &it, const OrioleRoll &r, uint32_t code, float pen_x, float top, float k, uint32_t color,
                 float alpha, const OrioleItem *on, bool blend, const OrioleView &v) {
   const OrioleMask *g = code ? oriole_glyph(*r.font, code) : nullptr;
-  it.kind = HI_MASK, it.mask = g, it.scale = 1, it.on = blend ? nullptr : on, it.on_black = !blend;
+  it.kind = HI_MASK, it.mask = g, it.scale = 1, it.on = blend ? nullptr : on, it.on_black = on != nullptr && !blend;
   if (!g || k <= 0.004f || alpha <= 0) {
     it.alpha = 0;
     oriole_item_commit(it);

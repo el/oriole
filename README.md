@@ -52,7 +52,8 @@ or lift it.
 | Games | Pop, Tilt, Orbit, Echo, Quick and Dodge, with best scores |
 | Settings | watch face, display, sound, Gemini, Wi-Fi, Bluetooth, battery, restart and power off |
 
-**Web controller.** Everything is set up from one web page in Chrome or Edge, over USB: Wi-Fi (up to three
+**Web controller.** Everything is set up from [one web page](https://el.github.io/oriole/controller/) in Chrome or
+Edge, over USB: Wi-Fi (up to three
 networks), the Gemini key, voice and language, weather places, the clock, the calendar link and Home Assistant. It
 also has a live, clickable view of the screen and the watch's log.
 
@@ -74,8 +75,9 @@ also has a live, clickable view of the screen and the watch's log.
 ## Setting it up
 
 1. Build and flash the firmware (see [Building](#building)).
-2. Open [`docs/controller/index.html`](docs/controller/index.html) in Chrome or Edge on a computer. You can open the
-   file directly, or publish the `docs` folder with GitHub Pages.
+2. Open the web controller at **[el.github.io/oriole](https://el.github.io/oriole/controller/)** in Chrome or Edge on
+   a computer. It is the same page as [`docs/controller/index.html`](docs/controller/index.html), which also works
+   opened from disk.
 3. Connect the watch over USB, click **Connect watch** and choose the *USB JTAG/serial* port. The watch takes the
    computer's time.
 4. **Wi-Fi:** scan, pick your network, enter the password and save. The watch supports 2.4 GHz networks only.

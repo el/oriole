@@ -76,7 +76,7 @@ static int32_t timer_ms_left();        // until it rings, ms (−1 — not runni
 // how many notifications came since the Notifications screen was opened, and the Music screen over the face
 static const char *face_now_playing(float w);
 static int face_unread();
-static int face_iphone_batt();  // %, −1 — not known
+static int face_phone_batt();  // %, −1 — not known
 static void face_open_music(float y);
 static bool face_panel_swipe(OrioleFinger &f);  // panels.h: Quick settings, Tiles
 static OrioleItem fc_song, fc_unread;
@@ -390,7 +390,7 @@ static void face_layout(const OrioleView &v0) {
   // Modular: three dials under the clock; Utility: two beside the middle (under the hands)
   {
     const OrioleBattery bb = oriole_battery();
-    const int wp = bb.ok ? bb.percent : -1, ip = face_iphone_batt();
+    const int wp = bb.ok ? bb.percent : -1, ip = face_phone_batt();
     static const char *const WORD[4] = {"Partly", "Clear", "Cloudy", "Rain"};
     char w[8], t[8], p[8];
     snprintf(w, sizeof(w), wp >= 0 ? "%d%%" : "--", wp), snprintf(p, sizeof(p), ip >= 0 ? "%d%%" : "--", ip);
@@ -399,9 +399,9 @@ static void face_layout(const OrioleView &v0) {
     const bool mod = st == FS_MODULAR;
     const float ma = mod ? 1 : 0, ua = util ? 1 : 0, wv = wp >= 0 ? wp / 100.0f : 0;
     if (mod) {
-      fc_dial(0, CX - 110, 316, wv, 0x5CF08A, w, "Watch", ma, v);
+      fc_dial(0, CX - 110, 316, wv, 0x5CF08A, w, "Device", ma, v);
       fc_dial(1, CX, 316, -1, 0, t, wx_ok[0] ? WORD[wx_days[0].kind & 3] : "Weather", ma, v);
-      fc_dial(2, CX + 110, 316, ip >= 0 ? ip / 100.0f : -1, 0x8AB4F8, p, "iPhone", ma, v);
+      fc_dial(2, CX + 110, 316, ip >= 0 ? ip / 100.0f : -1, 0x8AB4F8, p, "Phone", ma, v);
     } else {
       fc_dial(0, CX - 100, CX, wv, 0x5CF08A, w, nullptr, ua, v);
       fc_dial(1, CX + 100, CX, -1, 0, t, nullptr, ua, v);
@@ -418,8 +418,8 @@ static void face_layout(const OrioleView &v0) {
   rb.r = 206, rb.w = 6, rb.v = b.ok && b.percent >= 0 ? b.percent / 100.0f : 0, rb.color = 0x5CF08A;
   rb.color2 = FACE_TRACK, rb.alpha = ra, rs.on_black = rb.on_black = true;
   fc_commit(rs, v), fc_commit(rb, v);
-  char pb[16] = "";  // the iPhone's too, when it is connected
-  if (face_iphone_batt() >= 0) snprintf(pb, sizeof(pb), " · iPhone %d%%", face_iphone_batt());
+  char pb[16] = "";  // the phone's too, when it is connected
+  if (face_phone_batt() >= 0) snprintf(pb, sizeof(pb), " · Phone %d%%", face_phone_batt());
   if (b.ok && b.percent >= 0) snprintf(fc_bat_s, sizeof(fc_bat_s), "Battery %d%%%s", b.percent, pb);
   else snprintf(fc_bat_s, sizeof(fc_bat_s), "Battery --%s", pb);
   text_mid(fc_bat, t20, fc_bat_s, fc_mid_bat, CX, FACE_TIME_Y + dy + fc_digit_h / 2 + 40, 1, DIM, ra, &oriole_black);

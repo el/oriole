@@ -1,7 +1,7 @@
 # Oriole
 
 Oriole is a companion device firmware for the round **Waveshare ESP32-S3-Touch-AMOLED-1.75C**. It has a Gemini voice
-assistant, ten clock faces, iPhone notifications and music control over Bluetooth, and a set of everyday apps. The
+assistant, ten clock faces, phone notifications and music control over Bluetooth, and a set of everyday apps. The
 interface is in the style of Wear OS and Pixel Watch, drawn at 60 fps by a UI library written for this board.
 
 **Website:** [el.github.io/oriole](https://el.github.io/oriole/) · **Install from the browser:** [web controller](https://el.github.io/oriole/controller/)
@@ -35,29 +35,29 @@ to switch styles. When left alone, the device dims to an Always On clock and sle
 or pick it up.
 
 **Around the face.**
-- **Swipe right:** Quick settings. This shows the device and iPhone battery levels, plus Do Not Disturb, mute, night
+- **Swipe right:** Quick settings. This shows the device and phone battery levels, plus Do Not Disturb, mute, night
   mode, brightness (low or high), Bluetooth and screen lock. Long-press a button to open its settings.
 - **Swipe left:** Tiles for the weather, the next calendar event, what's playing (with play/pause) and the timer.
 - **Swipe down from the top edge:** your notifications.
 - **Swipe up:** all apps.
 
-**iPhone, over Bluetooth.** Once paired, the device shows:
-- **Notifications:** grouped by app, with a banner and a chime. Clearing them on the device clears them on the iPhone.
+**Phone, over Bluetooth.** Works with both iPhone and Android (on Android, the free [Chronos](https://play.google.com/store/apps/details?id=com.fbiego.chronos) app from Google Play is required for notifications, music info, time and battery; on iPhone no app is needed):
+- **Notifications:** grouped by app, with a banner and a chime. On iPhone, clearing them on the device clears them on the phone too.
 - **Music:** what's playing, with play/pause, skip and volume.
-- **Time and battery:** the iPhone sets the device's clock and time zone, and its battery level appears on the device.
-- **Camera shutter:** the device can take a photo with the iPhone's camera.
+- **Time and battery:** your phone sets the device's clock and time zone, and its battery level appears on the device.
+- **Camera shutter:** the device can take a photo with your phone's camera.
 
 **Apps.**
 
 | App | What it does |
 | --- | --- |
 | Gemini | the voice assistant and its history |
-| Music | what plays on the iPhone, with controls |
+| Music | what plays on your phone, with controls |
 | Calendar | the next 7 days from a private iCal link, recurring events included |
 | Weather | up to four places from [Open-Meteo](https://open-meteo.com); tap a place for the week, sunrise, sunset and the moon |
 | World clock | the time in your weather places |
 | Home | [Home Assistant](https://www.home-assistant.io) lights, switches, scenes and scripts |
-| Camera | a remote shutter for the iPhone, with a 3-second timer |
+| Camera | a remote shutter for your phone, with a 3-second timer |
 | Timer | 1 to 60 minutes, with an alarm and a ring on the face |
 | Stopwatch | to the hundredth of a second |
 | Level | a bubble level; tap to set the current angle as level |
@@ -95,7 +95,9 @@ also has a live, clickable view of the screen and the device's log.
 4. **Wi-Fi:** scan, pick your network, enter the password and save. The device supports 2.4 GHz networks only.
 5. **Gemini:** paste a free API key from [Google AI Studio](https://aistudio.google.com/apikey) and save.
 6. **Weather:** enter up to four places, such as "Paris" or "48.85, 2.35", and save.
-7. **iPhone:** on the iPhone, open Settings → Bluetooth, tap **Oriole** and allow notifications.
+7. **Phone:**
+   - **iPhone:** open Settings → Bluetooth, tap **Oriole** and allow notifications (no app needed).
+   - **Android:** install [Chronos](https://play.google.com/store/apps/details?id=com.fbiego.chronos) from Google Play, connect to **Oriole**, and grant notification access.
 8. Optionally, add a calendar's private iCal link and your Home Assistant address, token and entities.
 
 Wi-Fi and Bluetooth share memory. Wi-Fi turns on only for Gemini, the weather, the calendar and Home Assistant, and
@@ -117,7 +119,7 @@ Bluetooth pauses for those few seconds. With Bluetooth on, the device sleeps les
 | Radio | Wi-Fi 2.4 GHz, Bluetooth 5 LE |
 | Buttons | BOOT, PWR |
 
-The board has no real-time clock chip. The time comes from the internet, the iPhone or the web controller, and is
+The board has no real-time clock chip. The time comes from the internet, your phone or the web controller, and is
 kept while the board has power.
 
 ## Installing without the controller
@@ -206,7 +208,7 @@ and Wear OS design guidelines. No firmware or app was decompiled.
 | ES8311 and ES7210 register sequences, board pins and display start-up | Espressif and Waveshare examples | Apache 2.0 |
 | Weather and geocoding | [Open-Meteo](https://open-meteo.com) | data CC BY 4.0 |
 | The assistant | [Gemini API](https://ai.google.dev), with your own key | Gemini API terms |
-| iPhone notifications, music and time | Apple's ANCS and AMS specifications, Bluetooth CTS, BAS and HID | — |
+| Phone notifications, music and time | Apple ANCS & AMS, [Chronos](https://github.com/fbiego/chronos-esp32) protocol (Android), Bluetooth CTS, BAS and HID | MIT (Chronos) |
 
 ## License
 

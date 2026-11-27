@@ -462,7 +462,7 @@ static void nt_snapshot() {  // the apps: a card each, in the order of their new
     fit_text(ntx.t[g], 64, t24, t, 250);
   }
   if (!ntx_n) {
-    const char *t = !cfg.bt_on ? "Bluetooth is off" : bt_state == BT_READY ? "No notifications" : "No iPhone yet";
+    const char *t = !cfg.bt_on ? "Bluetooth is off" : bt_state == BT_READY ? "No notifications" : "No phone yet";
     const char *s = !cfg.bt_on ? "Turn it on in Settings" : bt_state == BT_READY ? "New ones show up here" : BT_HOW;
     fit_text(ntx.t[0], 64, t24, t, 290), fit_text(ntx.s[0], 64, t20, s, 290);
     nt_rows[0].icon = nullptr, nt_rows[0].color = SE_VALUE;
@@ -470,7 +470,8 @@ static void nt_snapshot() {  // the apps: a card each, in the order of their new
     return;
   }
   CardRow &x = nt_rows[ntx_n];  // the last card: Clear all
-  strlcpy(ntx.t[ntx_n], "Clear all", 64), strlcpy(ntx.s[ntx_n], "here and on the iPhone", 64);
+  strlcpy(ntx.t[ntx_n], "Clear all", 64);
+  strlcpy(ntx.s[ntx_n], bt_peer == BT_PEER_IOS ? "here and on the phone" : "on this device", 64);
   x.icon = "", x.color = NT_CLEAR_C;
   nt_list.n = ntx_n + 1;
 }
@@ -505,7 +506,8 @@ static void na_snapshot() {  // the open app's notifications (from the same copy
     na_list.n = 1;
     return;
   }
-  strlcpy(ntx.at[nta_n], "Clear", 64), strlcpy(ntx.as[nta_n], "here and on the iPhone", 64);
+  strlcpy(ntx.at[nta_n], "Clear", 64);
+  strlcpy(ntx.as[nta_n], bt_peer == BT_PEER_IOS ? "here and on the phone" : "on this device", 64);
   na_rows[nta_n].icon = "", na_rows[nta_n].color = NT_CLEAR_C;
   na_list.n = nta_n + 1;
 }
@@ -681,7 +683,7 @@ static void music_update(float dt) {
       if (hypotf(f.x0 - MU_X[i], f.y0 - MU_CTRL_Y) < MU_R[i] + 10) mu.armed = i;
     if (fabsf(f.y0 - 414) < 30 && fabsf(f.x0 - (CX - 64)) < 34) mu.armed = 3;
     if (fabsf(f.y0 - 414) < 30 && fabsf(f.x0 - (CX + 64)) < 34) mu.armed = 4;
-    if (f.owner || !mu.m.valid) mu.armed = -1;
+    if (f.owner || (!mu.m.valid && !hid_ready)) mu.armed = -1;
   }
   if (f.dragging) mu.armed = -1;
   if (f.tap && mu.armed >= 0) {
@@ -694,14 +696,15 @@ static void music_update(float dt) {
 
 static void music_layout(const OrioleView &v) {
   const Media &m = mu.m;
+  const bool can = m.valid || hid_ready;
   const bool ok = m.valid && m.title[0];
   // Header: the app; then the title (two lines at most) and the artist — or why there is nothing
-  const char *head = !m.valid ? (bt_state == BT_PAUSED ? "Paused while Wi-Fi is on" : "No iPhone connected")
-                              : ok ? mu.player : "Nothing playing";
+  const char *head = !can ? (bt_state == BT_PAUSED ? "Paused while Wi-Fi is on" : "No phone connected")
+                          : ok ? (mu.player[0] ? mu.player : "Music") : "Nothing playing";
   text_mid(mu.head, t20, head, ap_mid_t20, CX, 74, 1, DIM, 1, &oriole_black);
   mu.head.on_black = true;
   oriole_view_commit(mu.head, v);
-  const char *t0 = ok ? mu.t[0] : m.valid ? "Play something on your iPhone" : BT_HOW;
+  const char *t0 = ok ? mu.t[0] : can ? "Play something on your phone" : BT_HOW;
   const float ty = ok && mu.nt > 1 ? 122 : 140;
   text_mid(mu.title[0], ok ? t24 : t20, t0, ok ? ap_mid_t24 : ap_mid_t20, CX, ty, 1, ok ? TEXT : DIM, 1, &oriole_black);
   text_mid(mu.title[1], t24, mu.t[1], ap_mid_t24, CX, ty + 34, 1, TEXT, ok && mu.nt > 1 ? 1 : 0, &oriole_black);
@@ -723,7 +726,7 @@ static void music_layout(const OrioleView &v) {
   mu.tr.align = 2, mu.tl.on_black = mu.tr.on_black = true;
   oriole_view_commit(mu.tl, v), oriole_view_commit(mu.tr, v);
   // The remote: previous, play/pause (the big one), next
-  const float ca = m.valid ? 1 : 0.35f;
+  const float ca = can ? 1 : 0.35f;
   for (int i = 0; i < 3; i++) {
     OrioleItem &c = mu.disc[i];
     const float p = oriole_clamp01(mu.p[i].s.x);
@@ -752,9 +755,10 @@ static void music_layout(const OrioleView &v) {
   OrioleItem &nb = mu.ic[2][n];
   nb.kind = HI_LINE, nb.x = nb.w = MU_X[2] + 15, nb.y = MU_CTRL_Y - 11, nb.h = MU_CTRL_Y + 11, nb.r = 3, nb.scale = 1;
   nb.color = TEXT, nb.alpha = ca, oriole_view_commit(nb, v);
-  // The iPhone's volume: − and + with the level between them
-  snprintf(mu.vol, sizeof(mu.vol), "%d%%", (int)lroundf(m.volume * 100));
-  const float va = m.valid ? 1 : 0;
+  // The phone's volume: − and + with the level between them (or "Vol" when the level is not sent)
+  if (m.valid && m.volume >= 0) snprintf(mu.vol, sizeof(mu.vol), "%d%%", (int)lroundf(m.volume * 100));
+  else strcpy(mu.vol, "Vol");
+  const float va = can ? 1 : 0;
   text_mid(mu.vminus, ic32, "", sl_mid_icon, CX - 64, 414, 1, oriole_clamp01(mu.p[3].s.x) > 0.3f ? DP_PRIMARY : TEXT, va, &oriole_black);
   text_mid(mu.vplus, ic32, "", sl_mid_icon, CX + 64, 414, 1, oriole_clamp01(mu.p[4].s.x) > 0.3f ? DP_PRIMARY : TEXT, va, &oriole_black);
   text_mid(mu.vol_t, t20, mu.vol, ap_mid_t20, CX, 414, 1, DIM, va, &oriole_black);
@@ -893,7 +897,7 @@ static const OrioleScreen CALENDAR_SCREEN = {[] { ca_fill(), cl_enter(ca_list); 
                                            [](const OrioleView &v) { cl_layout(ca_list, v); }, [] { cl_draw(ca_list); },
                                            false, ORIOLE_HOME_BOTH};
 
-// ---------- Camera: the iPhone's shutter over Bluetooth (ancs.h: a HID Volume Up), now or in 3 s ----------
+// ---------- Camera: the phone's shutter over Bluetooth (HID Vol+ or Chronos), now or in 3 s ----------
 static OrioleItem cm_ring, cm_disc, cm_head, cm_hint, cm_count;
 static Button cm_timer = {CX, 400, 190, 60, false};
 static Press cm_p;
@@ -906,19 +910,19 @@ static void camera_update(float dt) {
   const OrioleFinger &f = oriole_finger;
   if (f.pressed) cm_armed = !f.owner && hypotf(f.x0 - CX, f.y0 - 220) < 96;
   if (f.dragging) cm_armed = false;
-  if (f.tap && cm_armed) cm_fire_at = 0, hid_press();
+  if (f.tap && cm_armed) cm_fire_at = 0, camera_shutter();
   press_update(cm_p, cm_armed && f.down, dt);
   if (!f.down) cm_armed = false;
-  if (btn_update(cm_timer, dt, hid_ready && !cm_fire_at)) cm_fire_at = millis() + 3000;
-  if (cm_fire_at && (int32_t)(millis() - cm_fire_at) >= 0) cm_fire_at = 0, hid_press();
+  if (btn_update(cm_timer, dt, camera_ready() && !cm_fire_at)) cm_fire_at = millis() + 3000;
+  if (cm_fire_at && (int32_t)(millis() - cm_fire_at) >= 0) cm_fire_at = 0, camera_shutter();
 }
 
 static void camera_layout(const OrioleView &v) {
-  const bool ok = hid_ready;
+  const bool ok = camera_ready();
   const float p = oriole_clamp01(cm_p.s.x);
   text_mid(cm_head, t_title, "Camera", ap_mid_head, CX, 66, 1, TEXT, 1, &oriole_black);
-  const char *hint = ok ? "Open Camera on your iPhone" : bt_state == BT_PAUSED ? "Bluetooth paused (Wi-Fi is on)"
-                   : bt_state == BT_READY ? "Forget and pair Oriole again" : "Connect your iPhone first";
+  const char *hint = ok ? "Open Camera on your phone" : bt_state == BT_PAUSED ? "Bluetooth paused (Wi-Fi is on)"
+                   : bt_state == BT_READY ? "Open Camera in Chronos or pair" : "Connect your phone first";
   text_mid(cm_hint, t20, hint, ap_mid_t20, CX, 112, 1, DIM, 1, &oriole_black);
   cm_ring.kind = HI_RING, cm_ring.x = CX, cm_ring.y = 220, cm_ring.r = 86, cm_ring.w = 8, cm_ring.v = 1, cm_ring.scale = 1;
   cm_ring.color = cm_ring.color2 = ok ? 0xE8EAED : 0x5F6368, cm_ring.alpha = 1, cm_ring.on_black = true;
@@ -959,8 +963,8 @@ static const char *face_now_playing(float w) {
   return playing ? line : nullptr;
 }
 
-static int face_iphone_batt() {
-  return bt_state == BT_READY ? iph_batt : -1;
+static int face_phone_batt() {
+  return bt_state == BT_READY ? phone_batt : -1;
 }
 
 static int face_unread() {

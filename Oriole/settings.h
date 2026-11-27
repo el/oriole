@@ -272,39 +272,39 @@ static const CardRow AS_ROWS[] = {
 static CardList &asst_list = cl_new("Gemini", AS_ROWS, sizeof(AS_ROWS) / sizeof(AS_ROWS[0]));
 CL_SCREEN(ASSISTANT_SET_SCREEN, asst_list);
 
-// ---------- Bluetooth: iPhone notifications (ancs.h) ----------
+// ---------- Bluetooth: phone notifications & media (ancs.h: iOS ANCS + Android Chronos) ----------
 static const CardRow BT_ROWS[] = {
     {"Status", nullptr, SE_VALUE,
      [] {
-       static const char *const S[] = {"Off", "Waiting for the iPhone", "Connected, pairing...", "Paired, setting up...",
-                                       "Getting notifications", "Connected, but no notifications",
+       static const char *const S[] = {"Off", "Waiting for a phone", "Connected, pairing...", "Paired, setting up...",
+                                       "Phone connected", "Connected, no notifications",
                                        "Paused while Wi-Fi is on"};
        return S[bt_state];
      },
      [] {}},
-    {"iPhone battery", nullptr, SE_VALUE,
+    {"Phone battery", nullptr, SE_VALUE,
      [] {
        static char b[16];
-       if (bt_state != BT_READY || iph_batt < 0) return "Not known";
-       return snprintf(b, sizeof(b), "%d%%", iph_batt), (const char *)b;
+       if (bt_state != BT_READY || phone_batt < 0) return "Not known";
+       return snprintf(b, sizeof(b), "%d%%", phone_batt), (const char *)b;
      },
      [] {}},
-    {"Bluetooth", nullptr, SE_VALUE, [] { return cfg.bt_on ? "On (the watch sleeps less)" : "Off"; },
+    {"Bluetooth", nullptr, SE_VALUE, [] { return cfg.bt_on ? "On (sleeps less)" : "Off"; },
      [] { cfg_ui_set("bt_on", !cfg.bt_on); }},
-    {"Forget iPhone", nullptr, 0xF2B8B5, [] { return dv_sub(DV_FORGET, "then forget Oriole on the iPhone", "Tap again to forget"); },
+    {"Forget phone", nullptr, 0xF2B8B5, [] { return dv_sub(DV_FORGET, "then forget Oriole on the phone", "Tap again to forget"); },
      [] { dv_tap(DV_FORGET); }},
 };
 static CardList &bt_list = cl_new("Bluetooth", BT_ROWS, sizeof(BT_ROWS) / sizeof(BT_ROWS[0]));
 CL_SCREEN(BT_SCREEN, bt_list);
-static const char BT_HOW[] = "On the iPhone: Settings, Bluetooth, Oriole";
+static const char BT_HOW[] = "Pair in Bluetooth, or Chronos on Android";
 
 // ---------- Settings ----------
 static const CardRow SE_ROWS[] = {
-    {"Watch face", "", 0xA8C7FA, [] { return "style, color, 12/24 h"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
+    {"Clock face", "", 0xA8C7FA, [] { return "style, color, 12/24 h"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
     {"Display", "", 0xFDD663, [] { return "brightness"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
     {"Sound", "", 0xF6AEA9, [] { return "volume, microphone"; }, [] { oriole_nav_open(SOUND_SCREEN); }},
     {"Gemini", IC_GEMINI, 0xA8C7FA, [] { return "voice, language"; }, [] { oriole_nav_open(ASSISTANT_SET_SCREEN); }},
-    {"Bluetooth", CL_BT, 0x8AB4F8, [] { return bt_state == BT_READY ? "iPhone connected" : "iPhone notifications"; },
+    {"Bluetooth", CL_BT, 0x8AB4F8, [] { return bt_state == BT_READY ? "Phone connected" : "Phone notifications"; },
      [] { oriole_nav_open(BT_SCREEN); }},
     {"Wi-Fi", CL_WIFI, 0x7FCFFF, [] { return "network and status"; }, [] { oriole_nav_open(WIFI_SCREEN); }},
     {"Battery", "", 0x5CF08A, [] { return "level and history"; }, [] { oriole_nav_open(BATTERY_SCREEN); }},

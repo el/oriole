@@ -80,12 +80,12 @@ static const char IC_GEMINI[] = "gemini", IC_LEVEL[] = "level", IC_GAMES[] = "ga
 static const char IC_CAL[] = "calendar", IC_HOME[] = "home", IC_CAM[] = "camera";
 static const Entry ENTRIES[] = {  // in the order of APP_SCREENS (below the includes)
     {"Gemini", "hold BOOT to talk", IC_GEMINI, 0xA8C7FA},
-    {"Music", "what plays on your iPhone", "\uf001", 0xF28B82},
+    {"Music", "what plays on your phone", "\uf001", 0xF28B82},
     {"Calendar", "the next 7 days", IC_CAL, 0x8AB4F8},
     {"Weather", "now and hourly", "\uf185", 0xFFB030},
     {"World clock", "your cities", IC_CLOCK, 0x7FCFFF},
     {"Home", "Home Assistant", IC_HOME, 0xFFB74D},
-    {"Camera", "the iPhone's shutter", IC_CAM, 0xE8EAED},
+    {"Camera", "the phone's shutter", IC_CAM, 0xE8EAED},
     {"Timer", "with an alarm", IC_TIMER, 0xFFC56B},
     {"Stopwatch", "to the hundredth", IC_WATCH, 0xF6AEA9},
     {"Level", "tilt to see", IC_LEVEL, 0x8BE3B9},

@@ -106,7 +106,7 @@ static void qs_layout(const OrioleView &v) {
   qs.top.on_black = true;
   oriole_view_commit(qs.top, v);
   const OrioleBattery b = oriole_battery();
-  const int pct[2] = {b.ok ? b.percent : -1, face_iphone_batt()};
+  const int pct[2] = {b.ok ? b.percent : -1, face_phone_batt()};
   const bool charging = b.ok && b.charging;
   for (int i = 0; i < 2; i++) {
     const float x = CX + (i ? 82 : -82), ca = note ? 0 : 1;
@@ -114,8 +114,8 @@ static void qs_layout(const OrioleView &v) {
     c.kind = HI_RRECT, c.x = x, c.y = QS_CHIP_Y, c.w = 156, c.h = 44, c.r = 22, c.scale = 1, c.color = CARD_HI;
     c.alpha = ca, c.on_black = true;
     oriole_view_commit(c, v);
-    if (pct[i] >= 0) snprintf(qs.chip_s[i], sizeof(qs.chip_s[i]), "%s %d%%", i ? "iPhone" : "Watch", pct[i]);
-    else snprintf(qs.chip_s[i], sizeof(qs.chip_s[i]), "%s --", i ? "iPhone" : "Watch");
+    if (pct[i] >= 0) snprintf(qs.chip_s[i], sizeof(qs.chip_s[i]), "%s %d%%", i ? "Phone" : "Device", pct[i]);
+    else snprintf(qs.chip_s[i], sizeof(qs.chip_s[i]), "%s --", i ? "Phone" : "Device");
     const uint32_t col = pct[i] >= 0 && pct[i] < 20 ? 0xF28B82 : !i && charging ? 0x5CF08A : TEXT;
     const bool bolt = !i && charging;
     text_mid(qs.chip_t[i], t20, qs.chip_s[i], ap_mid_t20, x + (bolt ? 11 : 0), QS_CHIP_Y, 1, col, ca, &c);
@@ -212,7 +212,7 @@ static void tl_fill() {  // the tiles' text, twice a second
       t.button = true, t.playing = m.state == 1;
     } else {
       strcpy(t.head_s, "Music"), strcpy(t.big_s, "Nothing playing");
-      strcpy(t.l1_s, m.valid ? "Play something on the iPhone" : "Connect your iPhone");
+      strcpy(t.l1_s, m.valid ? "Play something on your phone" : "Connect your phone");
     }
   }
   {  // Timer

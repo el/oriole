@@ -271,7 +271,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
             <option value="5">Arcs: seconds and battery rings</option>
             <option value="6">Concentric: hours and minutes as rings</option>
             <option value="7">Accent: the clock on a colored disc</option>
-            <option value="8">Modular: clock over battery, weather, iPhone</option>
+            <option value="8">Modular: clock over battery, weather, phone</option>
             <option value="9">Utility: analog with dials</option>
           </select>
         </label>
@@ -726,7 +726,7 @@ $('#btn-update').onclick = async () => {
   if (!('serial' in navigator)) return toast('This browser cannot talk to USB devices. Use Chrome or Edge on a computer.');
   if (!fwLatest) return toast('No firmware here: open this page from el.github.io/oriole');
   const full = $('#fw-full').checked;
-  if (full && !confirm('A fresh install erases every setting on the device: Wi-Fi, the Gemini key, the iPhone pairing and more. Continue?')) return;
+  if (full && !confirm('A fresh install erases every setting on the device: Wi-Fi, the Gemini key, the phone pairing and more. Continue?')) return;
   const btn = $('#btn-update'), msg = t => { $('#fw-msg').textContent = t; addLog('update: ' + t, 'n'); };
   btn.disabled = true;
   let transport = null;

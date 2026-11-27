@@ -5,7 +5,7 @@
 // the top or up from the bottom edge). Watch face and Device are lists of the same cards (CardList): a tap on a row
 // steps its value (saved as a setting, config.h: cfg_ui_set) or, tapped twice within 3 s, restarts or turns off.
 //
-// What is set here is kept in flash (NVS, namespace "halowatch": the brightness — "bright", the lock — "lock"): read in
+// What is set here is kept in flash (NVS, namespace "oriole": the brightness — "bright", the lock — "lock"): read in
 // setup() before oriole_begin (the panel starts at the saved brightness, locked or not), written from loop() (a flash
 // write stalls the other core for a moment — not in the middle of a frame); the brightness 0.8 s after the last change
 // (not on every step of a drag), the lock at once.
@@ -24,7 +24,7 @@ static uint32_t se_changed_at;
 static bool se_lock_saved;
 
 static void settings_load() {
-  se_prefs.begin("halowatch", false);  // the project's old name, kept: a new one would lose what is saved
+  se_prefs.begin("oriole", false);
   se_saved = se_seen = constrain((int)se_prefs.getUChar("bright", DP_DEFAULT), 0, DP_STEPS);
   slider_init(dp_sl, DP_SL_Y, DP_STEPS, se_saved);
   dp_locked = se_lock_saved = se_prefs.getBool("lock", false);

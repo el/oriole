@@ -476,7 +476,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-let port = null, reader = null, writer = null, pollTimer = null, cfg = {}, lastStatus = null, fwLatest = null;
+let port = null, reader = null, writer = null, readTask = null, pollTimer = null, cfg = {}, lastStatus = null, fwLatest = null;
 const logLines = [];          // {text, cls}
 const MAX_LOG = 5000;
 const PROTO = /^(CFG|EXPORT|STATUS|SCAN|OK|ERR) /;
@@ -560,12 +560,15 @@ function send(line, quiet) {
   if (!writer) { toast('Connect the device first'); return Promise.resolve(); }
   if (!quiet) addLog('> ' + line.replace(/^(set (?:wifi_pass\d?|ai_key|ha_token|cal_url) ).*/, '$1••••'), 'me');
   const data = new TextEncoder().encode(line + '\n');
+  const w = writer;
   writeChain = writeChain.then(async () => {
+    if (writer !== w) return;
     for (let i = 0; i < data.length; i += 64) {   // small pieces: the watch's USB buffer never overflows
-      await writer.write(data.slice(i, i + 64));
+      if (writer !== w) return;
+      await w.write(data.slice(i, i + 64));
       if (data.length > 64) await sleep(4);
     }
-  }).catch(e => addLog('write failed: ' + e.message, 'e'));
+  }).catch(e => { if (writer === w) addLog('write failed: ' + e.message, 'e'); });
   return writeChain;
 }
 
@@ -582,7 +585,7 @@ async function connect() {
   } catch (e) { toast('Could not open the port: ' + e.message); port = null; return; }
   writer = port.writable.getWriter();
   setConnected(true);
-  readLoop();
+  readTask = readLoop(port);
   await sleep(300);
   syncTime(true);
   send('cfg', true);
@@ -592,25 +595,29 @@ async function connect() {
 
 async function disconnect() {
   clearInterval(pollTimer); pollTimer = null;
-  try { await reader?.cancel(); } catch (e) {}
-  try { writer?.releaseLock(); } catch (e) {}
-  try { await port?.close(); } catch (e) {}
-  reader = writer = port = null;
+  const p = port, r = reader, w = writer, rt = readTask;
+  port = reader = writer = readTask = null;
   setConnected(false);
+  try { await r?.cancel(); } catch (e) {}
+  try { await rt; } catch (e) {}
+  try { w?.releaseLock(); } catch (e) {}
+  try { await p?.close(); } catch (e) {}
 }
 
 // The watch's output: text lines, and inside them a screenshot now and then — "SHOT w h", w·h·2 bytes of pixels
 // (RGB565, little-endian), "\nSHOT END sum". So it is read as bytes and only the lines are decoded
 let shotNeed = 0, shotW = 0, shotH = 0, shotBusy = false, shotAt = 0;
-async function readLoop() {
+async function readLoop(p) {
   const dec = new TextDecoder();
   let buf = new Uint8Array(0);
-  while (port?.readable) {
-    reader = port.readable.getReader();
+  let closed = false;
+  while (port === p && p.readable && !closed) {
+    const r = p.readable.getReader();
+    reader = r;
     try {
       for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
+        const { value, done } = await r.read();
+        if (done) { closed = true; break; }
         const nb = new Uint8Array(buf.length + value.length);
         nb.set(buf), nb.set(value, buf.length), buf = nb;
         for (;;) {
@@ -632,13 +639,14 @@ async function readLoop() {
         if (!shotNeed && buf.length > 100000) buf = buf.slice(-1000);
       }
     } catch (e) {
-      addLog('connection: ' + e.message, 'e');
+      if (port === p) addLog('connection: ' + e.message, 'e');
       break;
     } finally {
-      try { reader.releaseLock(); } catch (e) {}
+      try { r.releaseLock(); } catch (e) {}
+      if (reader === r) reader = null;
     }
   }
-  if (port) { toast('The device was disconnected'); disconnect(); }
+  if (port === p) { toast('The device was disconnected'); disconnect(); }
 }
 
 function drawShot(px) {
@@ -1066,7 +1074,7 @@ $('#btn-update').onclick = async () => {
     const data = new Uint8Array(await r.arrayBuffer());
     if (await sha256(data) !== fwLatest.sha256[full ? 'full' : 'app']) throw new Error('the download is damaged');
     let p = port;
-    if (p) await disconnect();  // the update needs the port to itself
+    if (p) { await disconnect(); await sleep(50); }  // the update needs the port to itself
     else p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
     const { ESPLoader, Transport } = await import('./esptool.js');
     transport = new Transport(p, false);

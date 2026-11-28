@@ -138,7 +138,7 @@ static void gm_finish(GameUi &g, int which) {  // over: a new best? a ding
   const bool better = GD[which].low ? g.score > 0 && (!gm_best[which] || g.score < gm_best[which])
                                     : g.score > gm_best[which];
   if (better) gm_best[which] = g.score, gm_dirty = true;
-  ai_chime_mode = 1, ai_chime_until = millis() + 300;  // gemini.h
+  ai_chime_play(1, 300);  // gemini.h
 }
 
 static bool gm_tick(GameUi &g, int which) {  // true while playing; a timed round ends by itself
@@ -402,7 +402,7 @@ static EchoUi &ec = psram_new<EchoUi>();
 
 static void ec_light(int p, uint32_t ms) {  // a pad lit, with its tone
   ec.lit = p, ec.lit_until = millis() + ms;
-  ai_tone_hz = EC_HZ[p], ai_chime_mode = 2, ai_chime_until = millis() + ms;
+  ai_tone_hz = EC_HZ[p], ai_chime_play(2, ms);
 }
 
 static void ec_next_round() {
@@ -628,14 +628,14 @@ static void break_update(float dt) {
       const float nx = d > 1 ? bk.bx / d : 0, ny = d > 1 ? bk.by / d : -1;
       const float dot = bk.vx * nx + bk.vy * ny;
       bk.vx -= 2 * dot * nx, bk.vy -= 2 * dot * ny;
-      ai_tone_hz = 520 + (i % 8) * 55, ai_chime_mode = 2, ai_chime_until = millis() + 55;
+      ai_tone_hz = 520 + (i % 8) * 55, ai_chime_play(2, 55);
       break;
     }
   }
   if (!left) {
     bk.level++, bk.spd = fminf(bk.spd + 22.0f, 300.0f);
     bk_spawn_bricks(), bk_reset_ball();
-    ai_tone_hz = 1040, ai_chime_mode = 2, ai_chime_until = millis() + 140;
+    ai_tone_hz = 1040, ai_chime_play(2, 140);
     return;
   }
   // Paddle collision along the circular rim
@@ -649,7 +649,7 @@ static void break_update(float dt) {
       bk.spd = fminf(bk.spd + 1.5f, 310.0f);
       bk.vx = sinf(in_ang) * bk.spd, bk.vy = -cosf(in_ang) * bk.spd;
       bk.bx = nx * (BK_R - 15), bk.by = ny * (BK_R - 15);
-      ai_tone_hz = 390, ai_chime_mode = 2, ai_chime_until = millis() + 45;
+      ai_tone_hz = 390, ai_chime_play(2, 45);
     } else if (d > BK_R + 18) {
       gm_finish(bk.g, G_BREAK);
     }
@@ -752,7 +752,7 @@ static bool g2_move(int dir) {  // 0 left, 1 right, 2 up, 3 down
   if (moved) {
     g2.g.score += add;
     g2_spawn();
-    if (add) ai_tone_hz = 440 + min(add * 2, 700), ai_chime_mode = 2, ai_chime_until = millis() + 45;
+    if (add) ai_tone_hz = 440 + min(add * 2, 700), ai_chime_play(2, 45);
     if (!g2_can_move()) gm_finish(g2.g, G_2048);
   }
   return moved;
@@ -870,7 +870,7 @@ static void dice_update(float dt) {
       if (dc.mode == 2) dc.val[0] = esp_random() & 1;
       else dc.val[0] = 1 + (esp_random() % 6), dc.val[1] = 1 + (esp_random() % 6);
       ai_tone_hz = dc.roll_t == 0 ? 880 : (460 + (esp_random() % 280));
-      ai_chime_mode = 2, ai_chime_until = millis() + (dc.roll_t == 0 ? 75 : 25);
+      ai_chime_play(2, dc.roll_t == 0 ? 75 : 25);
     }
   }
 }

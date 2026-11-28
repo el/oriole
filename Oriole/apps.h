@@ -129,7 +129,7 @@ static bool tm_chiming() {
 static void timer_tick() {
   if (tm_state == TM_RUN && tm_left() == 0) {
     tm_state = TM_DONE, tm_left_us = 0;
-    ai_chime_mode = 0, ai_chime_until = millis() + 30000;  // gemini.h: beeps for 30 s
+    ai_chime_play(0, 30000);  // gemini.h: beeps for 30 s
     pw_cmd_wake = true;                 // power.h: the screen on
     LOG("timer: done\n");
   }
@@ -575,7 +575,7 @@ static void notif_tick() {  // every frame, before power_tick (Always On too): a
   if (dnd_on) return;  // Do Not Disturb: kept and counted (the face's dot), but no banner, ding or wake
   nb_pending = true;
   pw_cmd_wake = true;
-  if ((int32_t)(millis() - ai_chime_until) >= 0) ai_chime_mode = 1, ai_chime_until = millis() + 300;  // not over an alarm
+  if ((int32_t)(millis() - ai_chime_until) >= 0) ai_chime_play(1, 300);  // not over an alarm
 }
 
 static void banner_update(float dt) {  // before oriole_nav_update: a touch on it is not the screen's
@@ -1051,12 +1051,10 @@ static void call_tick() {  // every frame, before power_tick: wake screen & play
   }
   if (cl_active) {
     pw_active_us = esp_timer_get_time();  // keep screen awake while ringing
-    if (!cl_muted && !dnd_on && (int32_t)(millis() + 300 - ai_chime_until) >= 0)
-      ai_chime_mode = 3, ai_chime_until = millis() + 2400;
+    if (!cl_muted && !dnd_on && (int32_t)(millis() + 300 - ai_chime_until) >= 0) ai_chime_play(3, 2400);
   } else if (find_me_on) {
     pw_active_us = esp_timer_get_time();
-    if ((int32_t)(millis() + 300 - ai_chime_until) >= 0)
-      ai_chime_mode = 4, ai_chime_until = millis() + 1400;
+    if ((int32_t)(millis() + 300 - ai_chime_until) >= 0) ai_chime_play(4, 1400);
   } else if (pwr_menu_on) {
     if (pw_mode != PW_ACTIVE) pw_cmd_wake = true;
     pw_active_us = esp_timer_get_time();
@@ -1261,6 +1259,7 @@ static void apps_build() {
   oriole_command("find", [](const char *a) {
     const bool on = strcmp(a, "off") != 0 && strcmp(a, "0") != 0;
     find_me_on = on, find_me_ver++;
+    if (on) oriole_wake_notify();
     Serial.printf("OK find %s\n", on ? "on" : "off");
   });
   ap_mid_head = oriole_text_mid(t_title, "Timer");

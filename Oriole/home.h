@@ -180,10 +180,11 @@ static void ha_task(void *) {
   static char *buf = (char *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM);
   uint32_t last = 0;
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+    const bool up_now = ha_seen_ms && millis() - ha_seen_ms < 2000;
+    ulTaskNotifyTake(pdTRUE, up_now ? pdMS_TO_TICKS(1000) : portMAX_DELAY);
     const int tap = ha_tap, vi = ha_val_idx;
     const float vv = ha_val_num;
-    const bool up = millis() - ha_seen_ms < 2000;
+    const bool up = ha_seen_ms && millis() - ha_seen_ms < 2000;
     const bool due = ha_want_refresh || tap >= 0 || vi >= 0 || (up && millis() - last > 30000);
     if (!due) continue;
     ha_want_refresh = false, ha_tap = -1, ha_val_idx = -1, last = millis();

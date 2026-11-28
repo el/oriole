@@ -38,7 +38,11 @@ uint32_t hd_te_period();
 uint32_t hd_te_rise();
 uint32_t hd_te_blank();                    // пауза TE: с её концом начинается проход по строкам
 void hd_set_brightness(uint8_t level);       // между кадрами (зовёт движок)
-void hd_set_power(bool on);                  // панель видна / погашена — тоже между кадрами
+void hd_restore_brightness();                // вернуть последнюю яркость (после пробуждения из 0x10)
+void hd_set_power(bool on);                  // панель видна (0x11+0x29) / в сне (0x28+0x10) — между кадрами
+void hd_set_idle(bool on);                   // CO5300 Idle Mode (0x39 / 0x38) — для Always On
+void hd_te_enable(bool on);                  // вкл/выкл прерывание TE (в простое не дёргаем 120 IRQ/с)
+bool hd_panel_is_on();                       // физически панель не в Sleep-In (TE идёт)
 int hd_buffers();
 void hd_state(int *fly, int *queued, int *free_bufs);  // очередь вывода — для sys (кто чего ждёт)
 void hd_regs(char *out, int n);  // регистры канала DMA и SPI2 — для sys (разбор зависаний)
@@ -50,9 +54,14 @@ i2c_master_dev_t *ht_i2c_device(uint8_t addr);
 void ht_bus_lock();
 void ht_bus_unlock();
 void ht_kick();  // прочитать отчёт тача сейчас (его прерывание могло быть выключено — сон)
+void ht_set_idle(bool idle);  // в простое реже опрашивать PMU/батарею
 
 // ---------- Сон (oriole_power.cpp) ----------
+void hp_set_frame_task(TaskHandle_t h);  // задача кадров: будить уведомлением из awake-idle
+void hp_kick_awake();                    // разбудить цикл sleep_awake (например, для shot) без выхода из сна
+void IRAM_ATTR hp_wake_from_isr();       // разбудить sleep_awake из прерывания (тач, IMU, BOOT)
 void hp_frame_end();  // движок, когда кадр уже на экране: уснуть, если просили; «притворяясь» — ждать пробуждения
+void hf_service_idle();  // из sleep_awake: отдать отложенный shot, пока экран спит
 void hu_swallow_touch();  // касание, которое разбудило: не нажатие, пока палец не отпустят (oriole_ui.cpp)
 void hf_swallow_boot();   // нажатие BOOT, которое разбудило: не нажатие (oriole_frame.cpp)
 

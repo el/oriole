@@ -86,7 +86,7 @@ enum : uint8_t { NET_OFF, NET_CONNECTING, NET_UP, NET_FAILED, NET_NO_SSID };
 static const char *const NET_NAME[] = {"off", "connecting", "connected", "failed", "no_ssid"};
 static volatile uint8_t net_state = NET_OFF;
 static volatile int net_users;
-static volatile bool net_poked, net_reconnect;
+static volatile bool net_poked, net_reconnect, net_low_latency;
 static volatile uint32_t net_last_ms;  // the last use (millis)
 static volatile bool net_time_ok;      // the clock has been set (SNTP or `time`)
 static volatile int32_t net_auto_off = INT32_MIN;  // the "auto" time zone's UTC offset, s (INT32_MIN — not known)
@@ -135,12 +135,17 @@ static void net_time_set(time_t t, const char *how) {
   net_time_ok = true;
 }
 
+static void net_set_low_latency(bool on) {  // Gemini audio streaming: disable Wi-Fi modem sleep only while streaming
+  if (net_low_latency == on) return;
+  net_low_latency = on;
+  if (net_task_h) xTaskNotifyGive(net_task_h);
+}
+
 static void net_task(void *) {
   uint32_t since = 0, retry_at = 0;
-  bool held = false;
+  bool held = false, wifi_no_sleep = false;
   char ssid[33], pass[65];
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
     const uint32_t now = millis();
     if (net_reconnect && (net_state == NET_UP || net_state == NET_CONNECTING)) {  // new Wi-Fi settings: start over
       LOG("wifi: reconnecting with the new settings\n");
@@ -148,7 +153,8 @@ static void net_task(void *) {
       net_state = NET_OFF;
     }
     net_reconnect = false;
-    const bool want = net_users > 0 || net_poked || now - net_last_ms < (uint32_t)cfg.net_idle * 1000;
+    const uint32_t idle_ms = (uint32_t)cfg.net_idle * 1000;
+    const bool want = net_users > 0 || net_poked || now - net_last_ms < idle_ms;
     const bool poked = net_poked;  // for the log: why Wi-Fi comes on
     switch (net_state) {
       case NET_OFF:
@@ -186,7 +192,8 @@ static void net_task(void *) {
           WiFi.scanDelete();
         }
         strlcpy(ssid, nets[pick][0], sizeof(ssid)), strlcpy(pass, nets[pick][1], sizeof(pass));
-        WiFi.setSleep(false);  // streaming audio: no modem sleep (the radio is on only while it is used anyway)
+        wifi_no_sleep = net_low_latency;
+        WiFi.setSleep(!wifi_no_sleep);  // modem sleep on for HTTP & linger; off only during live Gemini streaming
         WiFi.begin(ssid, pass);
         LOG("wifi: connecting to %s (users %d, poked %d, last use %lu ms ago)\n", ssid, net_users, (int)poked,
             (unsigned long)(now - net_last_ms));
@@ -212,6 +219,7 @@ static void net_task(void *) {
         break;
       case NET_UP:
         net_poked = false;  // a poke while up keeps it up through net_last_ms; left set, Wi-Fi never went idle
+        if (net_low_latency != wifi_no_sleep) wifi_no_sleep = net_low_latency, WiFi.setSleep(!wifi_no_sleep);
         if (WiFi.status() != WL_CONNECTED) {
           LOG("wifi: lost the connection\n");
           if (net_mdns_on) MDNS.end(), net_mdns_on = false;
@@ -228,6 +236,21 @@ static void net_task(void *) {
     const bool radio_off = net_state == NET_OFF || net_state == NET_NO_SSID || net_state == NET_FAILED;
     if (held && radio_off) oriole_stay_awake(false), held = false;
     bt_radio(!radio_off);  // Wi-Fi off: Bluetooth back (if it is on in Settings)
+    TickType_t wait_ticks = portMAX_DELAY;
+    if (net_state == NET_CONNECTING) {
+      wait_ticks = pdMS_TO_TICKS(250);
+    } else if (net_state == NET_UP) {
+      uint32_t ms = 1000;
+      if (net_users <= 0) {
+        const uint32_t el = millis() - net_last_ms;
+        ms = el >= idle_ms ? 10 : min<uint32_t>(idle_ms - el + 20, 1000);
+      }
+      wait_ticks = pdMS_TO_TICKS(ms);
+    } else if (net_state == NET_FAILED && want) {
+      const int32_t rem = (int32_t)(retry_at - millis());
+      wait_ticks = pdMS_TO_TICKS(rem > 0 ? min<int32_t>(rem + 20, 5000) : 50);
+    }
+    ulTaskNotifyTake(pdTRUE, wait_ticks);
   }
 }
 

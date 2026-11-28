@@ -301,6 +301,9 @@ static void menu_build() {
   oriole_text_arc(tt_mask, t24, time_str, mid_time, TT_R, 0, false, 1, &tt_x, &tt_y);
 }
 
+static volatile bool pw_active_flag = true;  // power.h: true only while PW_ACTIVE (defers background Wi-Fi in idle)
+static void bt_set_night_pause(bool on);     // ancs.h: pause BLE during Night Mode idle for true light sleep
+
 #include "calendar.h"   // the next 7 days from a private iCal link (read with the weather)
 #include "weather.h"    // экран «Weather» (погода по макету design/weather_mockup.webp), настоящая — от Open-Meteo
 #include "face.h"       // циферблат (по макету design/face_mockup.webp)
@@ -343,6 +346,7 @@ static void update(float dt) {
   face_tick(dt);  // время, дата и анимации циферблата — в каждом кадре, даже когда он закрыт галереей
   display_tick(dt);     // яркость (плавно) и блокировка — где бы ни были
   if (pw_mode == PW_AOD) return power_layout();  // Always On: только тусклые дата и часы
+  if (pw_mode == PW_DARK) return;                // Screen Off: nothing to lay out
   if (cmd_open >= 0) open_req = cmd_open, cmd_open = -1;
   // A long press in Quick settings (panels.h): it closes; then Notifications over the face, or Settings and its page
   if (qs_goto_app == -3) {
@@ -372,6 +376,7 @@ static void update(float dt) {
 
 static void draw() {  // оба ядра, каждое — свою часть пачки строк
   if (pw_mode == PW_AOD) return power_draw();
+  if (pw_mode == PW_DARK) return;
   oriole_nav_draw();
   display_overlay_draw();
   assistant_overlay_draw();
@@ -404,7 +409,7 @@ void setup() {
   noise_build();
   oriole_nav_begin(MENU);  // главный — меню; команда back — назад
   oriole_nav_face(FACE);   // под ним — циферблат: с него запуск
-  oriole_command("open", [](const char *a) { cmd_open = constrain(atoi(a), 0, N_ENTRIES - 1); });
+  oriole_command("open", [](const char *a) { cmd_open = constrain(atoi(a), 0, N_ENTRIES - 1), oriole_wake_notify(); });
   OrioleConfig cfg;
   cfg.name = "Oriole";
   cfg.brightness = dp_start_level();

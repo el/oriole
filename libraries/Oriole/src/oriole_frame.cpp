@@ -254,7 +254,7 @@ struct Stats {
 static Stats stats, report;
 static uint32_t hp_report[2][HP_PARTS];
 static volatile bool report_ready;
-static volatile int bright_req = -1, power_req = -1;
+static volatile int bright_req = -1, power_req = -1, idle_req = -1;
 static volatile bool disp_on = true, boot_cmd;
 static int16_t split[ORIOLE_BANDS];
 // Когда граница пачки делилась в последний раз (номер кадра): старая граница — от другой картинки (экран стоял, потом
@@ -298,6 +298,7 @@ static void wait_until(uint32_t t) {
 static void bench_ring();
 
 static void frame_task(void *) {
+  hp_set_frame_task(xTaskGetCurrentTaskHandle());
   for (auto &c : band_cost) c = 300;
   us_per_px = 4e6f / cfg.bus_hz;
   chords();
@@ -314,13 +315,17 @@ static void frame_task(void *) {
   int roomy = 0;  // сколько кадров подряд, идущих вслед, легко успели бы впереди
   float lead_avg = 16000;  // от расчёта кадра до его показа, мкс, в среднем
   for (;;) {
+    // Просыпание панели из 0x10 Sleep-In — до ожидания TE (пока спит, сигнала TE нет)
+    const bool woke_panel = (power_req == 1);
+    if (woke_panel) hd_set_power(true), power_req = -1;
     // Ждём свой TE; если он уже пришёл, пока рисовался прошлый кадр (тяжёлый, вслед за проходом), — начинаем сразу
-    hd_wait_te(plan_te, 50);
+    if (hd_panel_is_on()) hd_wait_te(plan_te, 50);
     const uint32_t te = hd_te_count();
     if (!stats.ticks && !report.ticks) hc_stage(6);  // первый кадр
     stats.ticks++;
-    if (bright_req >= 0) hd_set_brightness(bright_req), bright_req = -1;
-    if (power_req >= 0) hd_set_power(power_req), power_req = -1;
+    if (idle_req >= 0) hd_set_idle(idle_req != 0), idle_req = -1;
+    if (!woke_panel && bright_req >= 0) hd_set_brightness(bright_req), bright_req = -1;
+    if (power_req == 0) hd_set_power(false), power_req = -1;
 
     int16_t fx0[ORIOLE_BANDS], fx1[ORIOLE_BANDS];
     portENTER_CRITICAL(&dmg_mux);
@@ -339,7 +344,7 @@ static void frame_task(void *) {
     const bool light = chase && fits_ahead(fx0, fx1, 0, blank, row_us, 1.5f);  // успел бы впереди с запасом
     rec_cur = rec_left > 0 && (frame_new || rec_first) && !rec_over && rec_len[1] + 64 < rec_cap;
     frame_seq++;
-    for (int b = 0; b < ORIOLE_BANDS; b++) {
+    for (int b = 0; hd_panel_is_on() && b < ORIOLE_BANDS; b++) {
       if (fx0[b] > fx1[b]) continue;
       const int x0 = max(fx0[b] & ~1, (int)chord_x0[b]), x1 = min(fx1[b] | 1, (int)chord_x1[b]);
       if (x0 > x1) continue;
@@ -400,6 +405,10 @@ static void frame_task(void *) {
       sticky = chase && roomy < 30;
     } else {
       sticky = false, roomy = 0;  // ничего не движется — сменить способ можно незаметно
+    }
+    if (woke_panel) {  // свежий кадр уже в GRAM — поднимаем яркость без вспышки старого кадра
+      if (bright_req >= 0) hd_set_brightness(bright_req), bright_req = -1;
+      else hd_restore_brightness();
     }
     if (rec_cur && bands) {
       if (!rec_over) {
@@ -465,11 +474,19 @@ static void frame_task(void *) {
   }
 }
 
+void hf_service_idle() {
+  if (shot_req) {
+    render_full(shot_buf, true);
+    shot_req = false, shot_ready = true;
+  }
+}
+
 // ---------- Команды ----------
 static void cmd_shot(const char *) {
   if (!shot_buf) shot_buf = (uint16_t *)heap_caps_malloc(ORIOLE_W * ORIOLE_H * 2, MALLOC_CAP_SPIRAM);
   if (!shot_buf) return;
   shot_ready = false, shot_req = true;
+  hp_kick_awake();
   const uint32_t t0 = millis();
   while (!shot_ready && millis() - t0 < 1000) delay(2);
   if (shot_ready) hc_send_image(shot_buf, ORIOLE_W, ORIOLE_H);
@@ -534,7 +551,11 @@ void oriole_brightness(uint8_t level) {
 }
 
 void oriole_display_on(bool on) {
-  disp_on = on, power_req = on;
+  disp_on = on, power_req = on ? 1 : 0;
+}
+
+void oriole_display_idle(bool on) {
+  idle_req = on ? 1 : 0;
 }
 
 bool oriole_display_is_on() {
@@ -592,7 +613,7 @@ bool oriole_begin(OrioleUpdate update, OrioleDraw draw, const OrioleConfig &c) {
   oriole_command("clock", [](const char *a) { vt_fixed = !strcmp(a, "fixed"); });
   oriole_command("slow", [](const char *a) { slowmo = 1 / constrain(atof(a), 1.0f, 100.0f); });
   oriole_command("bright", [](const char *a) { oriole_brightness(atoi(a)); });
-  oriole_command("boot", [](const char *) { boot_cmd = true; });
+  oriole_command("boot", [](const char *) { boot_cmd = true, oriole_wake_notify(); });
   oriole_command("redraw", [](const char *) { oriole_damage_all(); });
   oriole_command("prof", [](const char *) { hp_on = !hp_on; });
   if (cfg.two_cores) xTaskCreatePinnedToCore(helper_task, "oriole_helper", 4096, nullptr, 10, nullptr, 0);
@@ -605,27 +626,30 @@ bool oriole_begin(OrioleUpdate update, OrioleDraw draw, const OrioleConfig &c) {
 void oriole_loop() {
   hc_loop();
   if (report_ready) {
-    const Stats &s = report;
-    const float sec = cfg.report_ms / 1000.0f;
-    if (s.drawn)
-      LOG("%s: %.0f fps drawn of %.0f (%lu%% behind the scan), frame %.2f ms (max %.2f), %.1f bands %.0f%% of "
-          "screen, update %.2f ms (max %.2f), missed %lu, late %lu\n", cfg.name, s.drawn / sec, s.ticks / sec,
-          (unsigned long)(100 * s.chased / s.drawn), s.sum_us / 1000.0f / s.drawn, s.max_us / 1000.0f,
-          (float)s.bands / s.drawn, 100.0f * s.px / s.drawn / (ORIOLE_W * ORIOLE_H),
-          s.update_us / 1000.0f / max((uint32_t)1, s.ticks), s.update_max / 1000.0f, (unsigned long)s.missed,
-          (unsigned long)s.late);
-    else
-      LOG("%s: idle (%.0f ticks/s), update %.2f ms\n", cfg.name, s.ticks / sec, s.update_us / 1000.0f / max((uint32_t)1, s.ticks));
-    if (hp_on && s.drawn) {  // мс на нарисованный кадр: ядро 1 / ядро 0
-      static const char *const N[HP_PARTS] = {"text", "mask", "image", "rrect", "circle", "ring", "arc", "edge", "line", "clear", "-"};
-      char line[280];
-      int n = snprintf(line, sizeof(line), "%s prof ms/frame (core1/core0):", cfg.name);
-      for (int i = 0; i < HP_PARTS - 1; i++)
-        n += snprintf(line + n, sizeof(line) - n, " %s %.2f/%.2f", N[i], hp_report[1][i] / 240000.0f / s.drawn,
-                      hp_report[0][i] / 240000.0f / s.drawn);
-      LOG("%s\n", line);
+    const OrioleBattery b = oriole_battery();
+    if (!b.ok || b.usb) {  // skip periodic FPS/idle log spam on battery
+      const Stats &s = report;
+      const float sec = cfg.report_ms / 1000.0f;
+      if (s.drawn)
+        LOG("%s: %.0f fps drawn of %.0f (%lu%% behind the scan), frame %.2f ms (max %.2f), %.1f bands %.0f%% of "
+            "screen, update %.2f ms (max %.2f), missed %lu, late %lu\n", cfg.name, s.drawn / sec, s.ticks / sec,
+            (unsigned long)(100 * s.chased / s.drawn), s.sum_us / 1000.0f / s.drawn, s.max_us / 1000.0f,
+            (float)s.bands / s.drawn, 100.0f * s.px / s.drawn / (ORIOLE_W * ORIOLE_H),
+            s.update_us / 1000.0f / max((uint32_t)1, s.ticks), s.update_max / 1000.0f, (unsigned long)s.missed,
+            (unsigned long)s.late);
+      else
+        LOG("%s: idle (%.0f ticks/s), update %.2f ms\n", cfg.name, s.ticks / sec, s.update_us / 1000.0f / max((uint32_t)1, s.ticks));
+      if (hp_on && s.drawn) {  // мс на нарисованный кадр: ядро 1 / ядро 0
+        static const char *const N[HP_PARTS] = {"text", "mask", "image", "rrect", "circle", "ring", "arc", "edge", "line", "clear", "-"};
+        char line[280];
+        int n = snprintf(line, sizeof(line), "%s prof ms/frame (core1/core0):", cfg.name);
+        for (int i = 0; i < HP_PARTS - 1; i++)
+          n += snprintf(line + n, sizeof(line) - n, " %s %.2f/%.2f", N[i], hp_report[1][i] / 240000.0f / s.drawn,
+                        hp_report[0][i] / 240000.0f / s.drawn);
+        LOG("%s\n", line);
+      }
     }
     report_ready = false;
   }
-  delay(5);
+  if (!Serial.available()) delay(oriole_asleep() ? 100 : 5);
 }

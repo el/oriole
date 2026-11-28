@@ -337,6 +337,8 @@ static volatile uint32_t wx_next_ver, wx_seen_ver;
 static portMUX_TYPE wx_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool wx_cmd_update;
 static volatile uint32_t wx_updated_ms;  // the last successful update (0 — never)
+static volatile uint32_t wx_last_try;
+static volatile uint8_t wx_fail_streak;
 static TaskHandle_t wx_task_h;
 
 static uint8_t wx_kind(int wmo) {
@@ -464,7 +466,7 @@ static bool wx_forecast(const WxCity &c, WxDay &d, bool first, char *buf, int ca
   return true;
 }
 
-static void wx_update() {
+static bool wx_update(bool have_net) {
   // The cities from the setting; a changed name is looked up again
   char list[160];
   {
@@ -482,7 +484,7 @@ static void wx_update() {
   static char *buf = (char *)heap_caps_malloc(24 * 1024, MALLOC_CAP_SPIRAM);
   WxDay d[WX_PAGES] = {};
   bool ok[WX_PAGES] = {}, any = false;
-  if (buf && *wx_cities[0].query && net_acquire(25000)) {
+  if (buf && *wx_cities[0].query && have_net) {
     for (int i = 0; i < n; i++) {
       WxCity &c = wx_cities[i];
       if (!c.geo) wx_geocode(c, buf, 24 * 1024);
@@ -494,7 +496,6 @@ static void wx_update() {
       }
       any |= ok[i];
     }
-    net_release_soon();
   }
   portENTER_CRITICAL(&wx_mux);
   wx_next_n = n;
@@ -503,22 +504,63 @@ static void wx_update() {
   portEXIT_CRITICAL(&wx_mux);
   if (any) wx_updated_ms = millis() | 1;
   LOG("weather: %s (%d %s)\n", any ? "updated" : "no data", n, n == 1 ? "city" : "cities");
+  return any;
+}
+
+// Refresh interval with exponential backoff when Wi-Fi is unreachable (2m -> 5m -> 15m -> 30m+)
+static uint32_t wx_wait_ms() {
+  const uint32_t every = (uint32_t)cfg.wx_every * 60000u;
+  if (wx_updated_ms) {
+    return wx_fail_streak >= 2 ? max<uint32_t>(every, 1800000u) : every;
+  }
+  static const uint32_t BACKOFF[4] = {120000u, 300000u, 900000u, 1800000u};
+  const uint8_t s = wx_fail_streak;
+  if (s == 0) return 0;
+  return max<uint32_t>(BACKOFF[min<int>(s - 1, 3)], s >= 4 ? every : 0u);
+}
+
+static void wx_on_wake() {  // from power.h on wake: trigger deferred sync if stale
+  if (!wx_task_h) return;
+  if (!wx_last_try || (uint32_t)(millis() - wx_last_try) >= wx_wait_ms()) xTaskNotifyGive(wx_task_h);
 }
 
 static void wx_task(void *) {
-  uint32_t last_try = 0;
   vTaskDelay(pdMS_TO_TICKS(1500));  // let Wi-Fi come up with the clock first
   for (;;) {
-    const uint32_t now = millis(), every = (uint32_t)cfg.wx_every * 60000;
-    const bool due = !last_try || (wx_updated_ms ? now - last_try > every : now - last_try > 120000);
+    if (!wx_cmd_update && !pw_active_flag) {  // idle/asleep: defer background Wi-Fi until woken
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+    const uint32_t now = millis(), wait_iv = wx_wait_ms();
+    const bool due = !wx_last_try || (uint32_t)(now - wx_last_try) >= wait_iv;
     // Not on any setting: a face or a volume change would turn Wi-Fi on (and pause Bluetooth) for nothing. The wx_
     // settings ask for an update themselves (status.h: wx_cmd_update)
     if (due || wx_cmd_update) {
-      wx_cmd_update = false, last_try = now;
-      wx_update();
-      cal_update();  // calendar.h: the calendar with it (Wi-Fi is up anyway)
+      if (wx_cmd_update) wx_fail_streak = 0;
+      wx_cmd_update = false, wx_last_try = now;
+      bool want_wx = false;
+      {
+        CfgLock l;
+        want_wx = cfg.cities[0] != 0;
+      }
+      const bool want_cal = cal_has_work();
+      if (want_wx || want_cal) {
+        const bool net_ok = net_acquire(25000);
+        const bool wx_ok_now = wx_update(net_ok);
+        if (net_ok) {
+          cal_update(true);  // share the single Wi-Fi session with weather
+          net_release_soon();
+        }
+        if (net_ok && (wx_ok_now || !want_wx)) wx_fail_streak = 0;
+        else if (wx_fail_streak < 6) wx_fail_streak++;
+      } else {
+        wx_update(false);
+      }
+      continue;
     }
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10000));
+    const uint32_t el = millis() - wx_last_try;
+    const uint32_t rem = el < wait_iv ? wait_iv - el : 1000u;
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(min<uint32_t>(rem, 60000u)));
   }
 }
 

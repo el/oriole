@@ -223,12 +223,55 @@ void hd_wait_idle() {
   last_x = -1;  // первая пачка следующего кадра — всегда с командами окна
 }
 
-void hd_set_brightness(uint8_t level) {  // шина свободна (между кадрами)
-  own_cmd(0x51, level, 1);
+static uint8_t cur_bright = 180;
+static bool panel_on = true, panel_idle = false, te_enabled = false;
+
+void hd_te_enable(bool on) {
+  if (te_enabled == on) return;
+  te_enabled = on;
+  if (on) gpio_intr_enable((gpio_num_t)ORIOLE_PIN_TE);
+  else gpio_intr_disable((gpio_num_t)ORIOLE_PIN_TE);
 }
 
-void hd_set_power(bool on) {  // 0x28 — панель гаснет (картинка в её памяти остаётся), 0x29 — снова видна
-  own_cmd(on ? 0x29 : 0x28, 0, 0);
+bool hd_panel_is_on() {
+  return panel_on;
+}
+
+void hd_set_brightness(uint8_t level) {  // шина свободна (между кадрами)
+  cur_bright = level;
+  if (panel_on) own_cmd(0x51, level, 1);
+}
+
+void hd_restore_brightness() {
+  if (panel_on) own_cmd(0x51, cur_bright, 1);
+}
+
+void hd_set_idle(bool on) {  // CO5300 Idle Mode: 0x39 (8 цветов, ниже частота) / 0x38 (обычный режим)
+  if (panel_idle == on) return;
+  panel_idle = on;
+  if (panel_on) own_cmd(on ? 0x39 : 0x38, 0, 0);
+}
+
+void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120 мс + 0x29 (включается на 0 яркости)
+  if (panel_on == on) return;
+  if (!on) {
+    panel_on = false;
+    hd_te_enable(false);
+    if (panel_idle) own_cmd(0x38, 0, 0), panel_idle = false;
+    own_cmd(0x28, 0, 0);  // Display Off
+    own_cmd(0x34, 0, 0);  // TE Off
+    own_cmd(0x10, 0, 0);  // Sleep In: выключает преобразователи и генератор панели
+    vTaskDelay(pdMS_TO_TICKS(5));
+  } else {
+    own_cmd(0x11, 0, 0);  // Sleep Out
+    vTaskDelay(pdMS_TO_TICKS(120));
+    own_cmd(panel_idle ? 0x39 : 0x38, 0, 0);
+    own_cmd(0x51, 0, 1);     // keep black until the fresh wake frame is in GRAM (no stale AOD flash)
+    own_cmd(0x35, 0x00, 1);  // TE On
+    own_cmd(0x29, 0, 0);     // Display On
+    panel_on = true;
+    hd_te_enable(true);
+  }
 }
 
 int hd_buffers() {
@@ -434,6 +477,7 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   free_sem = xSemaphoreCreateCounting(nbufs, nbufs);
   spi_device_acquire_bus(dev_fast, portMAX_DELAY);  // шина наша навсегда: драйвер её больше не трогает
 
+  cur_bright = brightness, panel_on = true, panel_idle = false;
   own_cmd(0x29, 0, 0);           // Display On — уже чёрный
   own_cmd(0x51, brightness, 1);  // яркость
   own_cmd(0x58, 0x00, 1);        // без «усиления контраста»
@@ -446,6 +490,7 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   gpio_config(&te);
   gpio_install_isr_service(ESP_INTR_FLAG_IRAM);  // уже стоит — не страшно
   gpio_isr_handler_add((gpio_num_t)ORIOLE_PIN_TE, te_isr, nullptr);
+  te_enabled = true;
   LOG("display: CO5300 ok, bus %lu MHz, %d DMA buffers, DMA channel %d\n", (unsigned long)(hz / 1000000), nbufs,
       dma_ch);
   return true;

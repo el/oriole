@@ -137,8 +137,13 @@ static void cal_line(char *l) {  // one unfolded line of the file
   }
 }
 
+static bool cal_has_work() {
+  CfgLock l;
+  return cfg.cal_url[0] != 0 && oriole_clock_valid();
+}
+
 // From the weather task, with Wi-Fi up: the link read again (nothing to do without one or without the clock)
-static void cal_update() {
+static void cal_update(bool have_net = false) {
   char url[300];
   {
     CfgLock l;
@@ -149,9 +154,9 @@ static void cal_update() {
   const int64_t now = time(nullptr);
   cal_from = now - 3600, cal_to = now + 7 * 86400;
   cal_new.n = 0, cv.in = false;
-  if (!net_acquire(25000)) return (void)(cal_status = -1);
+  if (!have_net && !net_acquire(25000)) return (void)(cal_status = -1);
   const bool ok = net_lines(url, cal_line);
-  net_release_soon();
+  if (!have_net) net_release_soon();
   if (ok) {
     portENTER_CRITICAL(&cal_mux);
     cal = cal_new, cal_ver++;

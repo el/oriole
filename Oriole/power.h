@@ -17,20 +17,21 @@
 // Included from Oriole.ino after gemini.h, before assistant.h.
 #include <sys/time.h>
 
-#define PW_IDLE_S 15
-#define PW_AOD_BRIGHT 40   // the panel in Always On (of 255); the text is dimmed too
-#define PW_TIME 0xB8B2A8   // Always On: the clock — a dim warm white
-#define PW_DATE 0x6A6B70   // the date — a dim cool gray, as the face's
+#define PW_AOD_BRIGHT 22            // CO5300 Idle Mode (0x39) brightness (of 255)
+#define PW_AOD_TIMEOUT_MS 300000u   // 5 minutes for "On for 5m" Always On mode
+#define PW_TIME 0xB8B2A8            // Always On clock (RGB MSBs >= 0x80 for CO5300 8-color idle mode)
+#define PW_DATE 0x888A90            // Always On date  (RGB MSBs >= 0x80 so it stays crisp in 0x39 mode)
 
+enum : uint8_t { AOD_OFF = 0, AOD_5M = 1, AOD_FULL = 2 };
 enum { PW_ACTIVE, PW_FADING, PW_AOD, PW_DARK };
 static int pw_mode = PW_ACTIVE;
-static bool pw_to_aod;        // where the fade goes: Always On or dark
-static float pw_k;            // Always On brightness ramp, 0..1
-static int64_t pw_active_us;  // the last touch or motion
+static bool pw_to_aod;         // where the fade goes: Always On or dark
+static float pw_k;             // Always On brightness ramp, 0..1
+static int64_t pw_active_us;   // the last touch or motion
+static int64_t pw_aod_since_us;
 static uint32_t pw_motion;
-static bool pw_held;          // oriole_stay_awake held for the assistant
-static volatile bool pw_cmd_sleep, pw_cmd_wake, pw_aod_on = true;
-static volatile int pw_idle_s = PW_IDLE_S;
+static bool pw_held;           // oriole_stay_awake held for the assistant
+static volatile bool pw_cmd_sleep, pw_cmd_wake;
 
 static uint32_t pw_ms_to_minute() {  // until the next minute, +30 ms to be sure it has turned
   struct timeval tv;
@@ -38,18 +39,67 @@ static uint32_t pw_ms_to_minute() {  // until the next minute, +30 ms to be sure
   return 60000 - (uint32_t)((tv.tv_sec % 60) * 1000 + tv.tv_usec / 1000) + 30;
 }
 
+// Milliseconds until the next scheduled Night Mode start/end boundary (0 if unscheduled or clock unset)
+static uint32_t pw_ms_to_night_change() {
+  if (!oriole_clock_valid() || (cfg.night != 1 && cfg.night != 2)) return 0;
+  const int start_h = cfg.night == 1 ? 22 : 23, end_h = cfg.night == 1 ? 7 : 6;
+  const time_t now = time(nullptr) + fc_offset;
+  struct tm tm;
+  localtime_r(&now, &tm);
+  const int32_t sec_now = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
+  int32_t delta = (fc_night_on ? end_h : start_h) * 3600 - sec_now;
+  if (delta <= 0) delta += 86400;
+  return (uint32_t)(delta + 2) * 1000u;
+}
+
+static uint32_t pw_dark_sleep_ms() {
+  uint32_t ms = pw_ms_to_night_change();
+  const int32_t t = timer_ms_left();
+  if (t >= 0) {
+    const uint32_t tm_ms = (uint32_t)t + 20;
+    ms = ms ? min(ms, tm_ms) : tm_ms;
+  }
+  return ms;
+}
+
+static uint32_t pw_aod_sleep_ms(int64_t now) {
+  uint32_t ms = pw_ms_to_minute();
+  if (cfg.aod_mode == AOD_5M) {
+    const int64_t rem = (int64_t)PW_AOD_TIMEOUT_MS - (now - pw_aod_since_us) / 1000;
+    ms = min<uint32_t>(ms, rem > 50 ? (uint32_t)rem : 50u);
+  }
+  const int32_t t = timer_ms_left();
+  if (t >= 0 && (uint32_t)t + 20 < ms) ms = (uint32_t)t + 20;
+  return ms;
+}
+
+static void pw_enter_dark(bool night) {
+  pw_mode = PW_DARK, pw_active_flag = false, pw_keep_lit = false, pw_bright = -1;
+  oriole_display_idle(false);
+  if (oriole_display_is_on()) oriole_display_on(false), LOG("screen off%s\n", night ? " (night)" : "");
+  oriole_sleep_wake_sources(!dp_locked, !night);
+  oriole_motion_enable(!night);  // Night Mode: power down QMI8658 accelerometer
+  bt_set_night_pause(night);     // Night Mode: pause BLE so ESP32 enters true light sleep
+  oriole_sleep(pw_dark_sleep_ms());
+}
+
 static void pw_fade(bool to_aod) {
-  pw_mode = PW_FADING, pw_to_aod = pw_keep_lit = to_aod, dp_power.target = 0;
+  pw_mode = PW_FADING, pw_active_flag = false, pw_to_aod = pw_keep_lit = to_aod, dp_power.target = 0;
 }
 
 static void pw_wake(uint8_t w) {  // the screen where it was, at full brightness, at once
-  static const char *const NAMES[] = {"", "touch", "BOOT", "motion", "timer"};
-  LOG("power: woke by %s\n", NAMES[w]);
-  pw_mode = PW_ACTIVE, pw_bright = -1, pw_keep_lit = false, pw_active_us = esp_timer_get_time();
+  static const char *const NAMES[] = {"", "touch", "BOOT", "motion", "timer", "event"};
+  LOG("power: woke by %s\n", w < 6 ? NAMES[w] : "?");
+  pw_mode = PW_ACTIVE, pw_active_flag = true, pw_bright = -1, pw_keep_lit = false, pw_active_us = esp_timer_get_time();
+  oriole_display_idle(false);
+  oriole_motion_enable(true);
+  bt_set_night_pause(false);
+  oriole_sleep_wake_sources(true, true);
   face_still(false);
   if (!oriole_display_is_on()) oriole_display_on(true);
   oriole_spring_set(dp_power, 1);
   oriole_damage_all();
+  wx_on_wake();  // run deferred Weather/Calendar sync if stale
 }
 
 // Every frame, first (before the face: Always On wants its digits without rolling)
@@ -62,42 +112,72 @@ static void power_tick(float dt) {
   pw_motion = oriole_motion_count();
   if (busy != pw_held) pw_held = busy, oriole_stay_awake(pw_held);
   uint8_t w = oriole_woke();
-  if (pw_cmd_wake) pw_cmd_wake = false, w = w ? w : (pw_mode == PW_AOD || pw_mode == PW_DARK) ? ORIOLE_WAKE_TOUCH : 0;
+  if (pw_cmd_wake) {
+    pw_cmd_wake = false;
+    if (pw_mode == PW_AOD || pw_mode == PW_DARK) w = (w && w != ORIOLE_WAKE_TIMER) ? w : ORIOLE_WAKE_EXT;
+  }
   const bool boot = oriole_boot_click() || (digitalRead(0) == LOW && pw_mode == PW_FADING);  // talking cancels a fade
   switch (pw_mode) {
-    case PW_ACTIVE:
-      if (pw_cmd_sleep || (pw_idle_s && now - pw_active_us > pw_idle_s * 1000000ll)) pw_fade(pw_aod_on);
+    case PW_ACTIVE: {
+      pw_active_flag = true;
+      const int idle_s = cfg.idle_s;
+      if (pw_cmd_sleep || (idle_s && now - pw_active_us > idle_s * 1000000ll)) {
+        fc_night_on = face_night_window();
+        pw_fade(!fc_night_on && cfg.aod_mode != AOD_OFF);
+      }
       break;
+    }
     case PW_FADING:
       // Touched, BOOT, picked up, or Power Menu opened while fading out — the screen stays
       if (f.down || boot || busy || moved || pwr_menu_on) {
-        pw_mode = PW_ACTIVE, pw_keep_lit = false, dp_power.target = 1, pw_active_us = now;
+        pw_mode = PW_ACTIVE, pw_active_flag = true, pw_keep_lit = false, dp_power.target = 1, pw_active_us = now;
       } else if (dp_power.x < 0.01f) {
-        if (pw_to_aod) {
-          pw_mode = PW_AOD, pw_k = 0, pw_bright = 0;
+        fc_night_on = face_night_window();
+        if (pw_to_aod && !fc_night_on && cfg.aod_mode != AOD_OFF) {
+          pw_mode = PW_AOD, pw_active_flag = false, pw_k = 0, pw_bright = 0, pw_aod_since_us = now;
+          oriole_display_idle(true);  // CO5300 Idle Mode (0x39)
+          oriole_sleep_wake_sources(!dp_locked, true);
           face_still(true);
           oriole_damage_all();
         } else {
-          pw_mode = PW_DARK;  // display.h has turned the panel off at zero
-          oriole_sleep(timer_ms_left() >= 0 ? timer_ms_left() + 20 : 0);  // asleep for good, unless a timer runs
+          pw_enter_dark(fc_night_on);
         }
       }
       break;
     case PW_AOD:
+      oriole_sleep_wake_sources(!dp_locked, !fc_night_on);
       if (w && w != ORIOLE_WAKE_TIMER) {
         pw_wake(w);
       } else {
-        if (w == ORIOLE_WAKE_TIMER) fc_check = true;  // a new minute: face_tick sets the digits
-        if (pw_k < 1) {  // Always On comes up in 0.4 s, then sleep until the next minute
-          pw_k = fminf(1, pw_k + dt / 0.4f), pw_bright = (int)lroundf((fc_night_on ? 18 : PW_AOD_BRIGHT) * pw_k);
+        if (w == ORIOLE_WAKE_TIMER) fc_check = true, fc_night_on = face_night_window();
+        const bool aod_expired = cfg.aod_mode == AOD_5M && (now - pw_aod_since_us) >= (int64_t)PW_AOD_TIMEOUT_MS * 1000ll;
+        if (fc_night_on || cfg.aod_mode == AOD_OFF || aod_expired) {
+          pw_enter_dark(fc_night_on);
+        } else if (pw_k < 1) {  // Always On comes up in 0.4 s, then sleep until the next minute / 5m cutoff
+          pw_k = fminf(1, pw_k + dt / 0.4f), pw_bright = (int)lroundf(PW_AOD_BRIGHT * pw_k);
         } else if (!oriole_asleep()) {
-          const int32_t t = timer_ms_left();  // a timer rings before the minute turns: wake for it
-          oriole_sleep(t >= 0 && (uint32_t)t + 20 < pw_ms_to_minute() ? t + 20 : pw_ms_to_minute());
+          oriole_sleep(pw_aod_sleep_ms(now));
         }
       }
       break;
     case PW_DARK:
-      if (w) pw_wake(w);
+      if (w && w != ORIOLE_WAKE_TIMER) {
+        pw_wake(w);
+      } else if (w == ORIOLE_WAKE_TIMER) {
+        fc_night_on = face_night_window();
+        if (!fc_night_on && cfg.aod_mode == AOD_FULL) {  // morning arrived with Full AOD: resume daytime AOD & BLE
+          oriole_motion_enable(true);
+          bt_set_night_pause(false);
+          pw_mode = PW_AOD, pw_active_flag = false, pw_k = 0, pw_bright = 0, pw_keep_lit = true, pw_aod_since_us = now;
+          oriole_display_idle(true);
+          oriole_sleep_wake_sources(!dp_locked, true);
+          if (!oriole_display_is_on()) oriole_display_on(true);
+          face_still(true);
+          oriole_damage_all();
+        } else {
+          pw_enter_dark(fc_night_on);
+        }
+      }
       break;
   }
   pw_cmd_sleep = false;  // sent while already asleep — it must not put the board back to sleep right after it wakes
@@ -128,11 +208,21 @@ static void power_draw() {
 }
 
 static void power_build() {  // after oriole_begin: the motion sensor is on its I2C bus
-  oriole_motion_begin(150);
+  oriole_motion_begin(250);  // 250 mg @ 21 Hz LP: fewer false wakes while carried
   pw_active_us = esp_timer_get_time();
-  oriole_command("aod", [](const char *a) { pw_aod_on = strcmp(a, "off") != 0, LOG("aod: %s\n", pw_aod_on ? "on" : "off"); });
-  oriole_command("idle", [](const char *a) { pw_idle_s = max(0, atoi(a)), LOG("idle: %d s\n", pw_idle_s); });
+  oriole_command("aod", [](const char *a) {
+    const int m = !strcmp(a, "off") || !strcmp(a, "0") ? AOD_OFF
+                : !strcmp(a, "5m") || !strcmp(a, "1")  ? AOD_5M
+                                                       : AOD_FULL;
+    cfg_ui_set("aod_mode", m);
+    LOG("aod: %s\n", m == AOD_OFF ? "off" : m == AOD_5M ? "5m" : "full");
+  });
+  oriole_command("idle", [](const char *a) {
+    const int s = constrain(atoi(a), 0, 300);
+    cfg_ui_set("idle_s", s);
+    LOG("idle: %d s\n", s);
+  });
   oriole_command("sleep", [](const char *) { pw_cmd_sleep = true; });
-  oriole_command("wake", [](const char *) { pw_cmd_wake = true; });
+  oriole_command("wake", [](const char *) { pw_cmd_wake = true, oriole_wake_notify(); });
   oriole_command("usb", [](const char *a) { oriole_sleep_on_usb(strcmp(a, "off") != 0); });
 }

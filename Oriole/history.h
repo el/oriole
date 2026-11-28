@@ -81,7 +81,8 @@ static void hist_task(void *) {
     if (pf) pf.close();
   }
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
+    const bool pending = hist_unsaved || ph_fs_req;
+    ulTaskNotifyTake(pdTRUE, pending ? pdMS_TO_TICKS(2000) : portMAX_DELAY);
     if (ai_busy()) continue;  // quiet first: the speaker must not skip
     if (ph_fs_req) {
       const uint8_t req = ph_fs_req;

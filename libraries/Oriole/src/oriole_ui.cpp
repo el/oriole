@@ -64,6 +64,7 @@ static void syn_start(float x0, float y0, float x1, float y1, float dur, bool li
   syn_arg[0] = x0, syn_arg[1] = y0, syn_arg[2] = x1, syn_arg[3] = y1, syn_arg[4] = dur;
   syn_lin_req = lin;
   syn_req = true;
+  oriole_wake_notify();
 }
 
 // Где палец: искусственный (по часам анимаций) или настоящий (по отчётам тача, скорость — по последним 60 мс)

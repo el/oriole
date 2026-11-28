@@ -282,6 +282,7 @@ CL_SCREEN(ASSISTANT_SET_SCREEN, asst_list);
 static const CardRow BT_ROWS[] = {
     {"Status", nullptr, SE_VALUE,
      [] {
+       if (bt_state == BT_PAUSED && bt_night_pause) return "Paused (Night mode)";
        static const char *const S[] = {"Off", "Waiting for a phone", "Connected, pairing...", "Paired, setting up...",
                                        "Phone connected", "Connected, no notifications",
                                        "Paused while Wi-Fi is on"};
@@ -295,7 +296,7 @@ static const CardRow BT_ROWS[] = {
        return snprintf(b, sizeof(b), "%d%%", phone_batt), (const char *)b;
      },
      [] {}},
-    {"Bluetooth", nullptr, SE_VALUE, [] { return cfg.bt_on ? "On (sleeps less)" : "Off"; },
+    {"Bluetooth", nullptr, SE_VALUE, [] { return cfg.bt_on ? "On (low-power idle)" : "Off"; },
      [] { cfg_ui_set("bt_on", !cfg.bt_on); }},
     {"Bluetooth name", nullptr, SE_VALUE, [] { return cfg.bt_gb ? "Bangle.js Oriole" : "Oriole"; },
      [] { cfg_ui_set("bt_gb", !cfg.bt_gb); }},
@@ -321,7 +322,7 @@ static void open_tiles_settings();  // panels.h
 static const CardRow SE_ROWS[] = {
     {"Clock face", "", 0xA8C7FA, [] { return "style, color, dials"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
     {"Tiles", IC_LIST, 0x8BE3B9, [] { return "order and visible tiles"; }, [] { open_tiles_settings(); }},
-    {"Display", "", 0xFDD663, [] { return "brightness"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
+    {"Display", "", 0xFDD663, [] { return "brightness, always on"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
     {"Sound", "", 0xF6AEA9, [] { return "volume, microphone"; }, [] { oriole_nav_open(SOUND_SCREEN); }},
     {"Gemini", IC_GEMINI, 0xA8C7FA, [] { return "voice, language"; }, [] { oriole_nav_open(ASSISTANT_SET_SCREEN); }},
     {"Bluetooth", CL_BT, 0x8AB4F8, [] { return bt_state == BT_READY ? "Phone connected" : "Phone notifications"; },

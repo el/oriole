@@ -92,7 +92,7 @@ static void noise_update(float dt) {
     nm_avg1 = 10 * log10(e1 / n1), nm_avg3 = 10 * log10(e3 / nm_nsec);
     if (nm_nsec == 180 && nm_avg3 >= 80 && !nm_warned) {
       nm_warned = true;
-      if ((int32_t)(millis() - ai_chime_until) >= 0) ai_chime_mode = 1, ai_chime_until = millis() + 300;
+      if ((int32_t)(millis() - ai_chime_until) >= 0) ai_chime_play(1, 300);
       LOG("noise: loud for 3 minutes (%.0f dB)\n", nm_avg3);
     }
     if (nm_avg3 < 75) nm_warned = false;

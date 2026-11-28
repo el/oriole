@@ -28,6 +28,7 @@ void ht_bus_unlock() {
   if (bus_mx) xSemaphoreGive(bus_mx);
 }
 static volatile uint8_t pwr_ev;  // ORIOLE_PWR_* с прошлого oriole_pwr_event()
+static volatile bool touch_idle;
 static uint32_t pmu_at, batt_at;
 static OrioleBattery batt;
 static portMUX_TYPE batt_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -44,7 +45,8 @@ static void pmu_set_bits(uint8_t r, uint8_t bits) {
 }
 
 static void battery_poll() {
-  if (!pmu || (batt.ok && millis() - batt_at < 2000)) return;
+  const uint32_t period = touch_idle ? 15000u : 2000u;
+  if (!pmu || (batt.ok && millis() - batt_at < period)) return;
   batt_at = millis();
   const uint8_t s1 = pmu_reg(0x00), s2 = pmu_reg(0x01);
   OrioleBattery b;
@@ -83,6 +85,7 @@ static void IRAM_ATTR tp_isr(void *) {
   if (oriole_trace_on) oriole_trace_put(TR_TOUCH, irq_us, 0, 0);
   BaseType_t woken = pdFALSE;
   if (task) vTaskNotifyGiveFromISR(task, &woken);
+  hp_wake_from_isr();
   if (woken) portYIELD_FROM_ISR();
 }
 
@@ -99,9 +102,10 @@ static void release(const char *why) {
   reports = 0;
 }
 
-// Кнопка PWR: флаги чипа питания — раз в 100 мс (из задачи тача: она просыпается не реже чем через 60 мс)
+// Кнопка PWR: флаги чипа питания — раз в 100 мс (250 мс в простое)
 static void pmu_poll() {
-  if (!pmu || millis() - pmu_at < 100) return;
+  const uint32_t period = touch_idle ? 250u : 100u;
+  if (!pmu || millis() - pmu_at < period) return;
   pmu_at = millis();
   uint8_t reg = 0x49, st = 0;
   if (i2c_master_transmit_receive(pmu, &reg, 1, &st, 1, 20) != ESP_OK || !(st &= 0x0C)) return;
@@ -109,6 +113,7 @@ static void pmu_poll() {
   i2c_master_transmit(pmu, clr, 2, 20);
   const uint8_t ev = (st & 0x08 ? ORIOLE_PWR_CLICK : 0) | (st & 0x04 ? ORIOLE_PWR_LONG : 0);
   __atomic_fetch_or(&pwr_ev, ev, __ATOMIC_RELAXED);
+  oriole_wake_notify();
   LOG("pwr:%s%s\n", ev & ORIOLE_PWR_CLICK ? " click" : "", ev & ORIOLE_PWR_LONG ? " long" : "");
 }
 
@@ -122,7 +127,8 @@ static void touch_task(void *) {
     pmu_poll();
     battery_poll();
     ht_bus_unlock();
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60))) {  // 60 мс без отчётов — палец убрали
+    const uint32_t wait_ms = hist_n ? 60u : touch_idle ? 250u : 100u;
+    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms))) {  // 60 мс без отчётов — палец убрали
       if (hist_n) release("timeout");
       continue;
     }
@@ -155,6 +161,11 @@ static void touch_task(void *) {
 
 void ht_kick() {  // read a report now (its interrupt may have been missed: oriole_power.cpp turns it off in sleep)
   if (task) xTaskNotifyGive(task);
+}
+
+void ht_set_idle(bool idle) {
+  touch_idle = idle;
+  if (!idle && task) xTaskNotifyGive(task);
 }
 
 i2c_master_dev_t *ht_i2c_device(uint8_t addr) {
@@ -227,6 +238,7 @@ bool ht_begin() {
   });
   oriole_command("pwr", [](const char *a) {  // pwr / pwr long — то же, что нажатие кнопки PWR
     __atomic_fetch_or(&pwr_ev, strstr(a, "long") ? ORIOLE_PWR_LONG : ORIOLE_PWR_CLICK, __ATOMIC_RELAXED);
+    oriole_wake_notify();
   });
 
   xTaskCreatePinnedToCore(touch_task, "oriole_touch", 3072, nullptr, 12, &task, 0);

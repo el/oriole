@@ -28,6 +28,7 @@ struct Cfg {
   char face_dials[16], tiles[64];        // face.h: Modular/Utility dials ("0,1,2"); panels.h: tile order
   bool bt_on, bt_gb;
   int night;
+  int aod_mode, idle_s;                  // power.h / display.h: AOD (0 off, 1 5 min, 2 full on) & screen timeout (s)
   char cal_url[300];                     // calendar.h
   char ha_url[96], ha_token[256], ha_items[300];  // home.h
   int wx_every, net_idle;
@@ -75,7 +76,7 @@ static const CfgField CFG_FIELDS[] = {
     {"ai_prompt", CF_STR, cfg.prompt, sizeof(cfg.prompt), 0, false, CFG_DEFAULT_PROMPT},
     {"ai_search", CF_BOOL, &cfg.search, 0, 0, false, "1"},
     {"ai_auto_vad", CF_BOOL, &cfg.auto_vad, 0, 0, false, "1"},  // gemini-3.1-flash-live closes manual turns: 1007
-    {"ai_keep", CF_INT, &cfg.keep_s, 0, 3600, false, "120"},
+    {"ai_keep", CF_INT, &cfg.keep_s, 0, 3600, false, "45"},
     {"volume", CF_INT, &cfg.vol, 0, 100, false, "70"},
     {"mic_gain", CF_INT, &cfg.gain, 0, 37, false, "30"},
     {"mic_channel", CF_INT, &cfg.mic_ch, 0, 2, false, "0"},
@@ -91,11 +92,13 @@ static const CfgField CFG_FIELDS[] = {
     {"bt_on", CF_BOOL, &cfg.bt_on, 0, 0, false, "1"},            // ancs.h: phone link over BLE
     {"bt_gb", CF_BOOL, &cfg.bt_gb, 0, 0, false, "0"},            // ancs.h: advertise as "Bangle.js Oriole" for Gadgetbridge
     {"night", CF_INT, &cfg.night, 0, 3, false, "0"},             // face.h: night mode (0 off, 1 22-7, 2 23-6, 3 always)
+    {"aod_mode", CF_INT, &cfg.aod_mode, 0, 2, false, "1"},       // power.h: Always On (0 off, 1 on for 5m, 2 full on)
+    {"idle_s", CF_INT, &cfg.idle_s, 0, 300, false, "15"},        // power.h: screen timeout, s (0 never)
     {"cal_url", CF_STR, cfg.cal_url, sizeof(cfg.cal_url), 0, true, ""},     // calendar.h: a private iCal link
     {"ha_url", CF_STR, cfg.ha_url, sizeof(cfg.ha_url), 0, false, ""},       // home.h: Home Assistant
     {"ha_token", CF_STR, cfg.ha_token, sizeof(cfg.ha_token), 0, true, ""},
     {"ha_items", CF_STR, cfg.ha_items, sizeof(cfg.ha_items), 0, false, ""},
-    {"net_idle", CF_INT, &cfg.net_idle, 10, 3600, false, "60"},
+    {"net_idle", CF_INT, &cfg.net_idle, 10, 3600, false, "20"},
 };
 #define CFG_N (int)(sizeof(CFG_FIELDS) / sizeof(CFG_FIELDS[0]))
 static_assert(sizeof(CFG_FIELDS) / sizeof(CFG_FIELDS[0]) <= 64, "cfg_ui_dirty: a bit per field");

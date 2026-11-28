@@ -131,6 +131,11 @@ static volatile uint32_t ai_chime_until;  // the timer's alarm (apps.h): beeps i
 static volatile uint8_t ai_chime_mode;    // 0 alarm, 1 notif ding, 2 tone (games.h), 3 ringtone (call), 4 find-me alert
 static volatile uint16_t ai_tone_hz = 440;  // mode 2's pitch
 
+static void ai_chime_play(uint8_t mode, uint32_t ms) {
+  ai_chime_mode = mode, ai_chime_until = millis() + ms;
+  oriole_audio_wake();
+}
+
 static int ai_chime(int16_t *out, int n) {  // two short 880 Hz beeps a second, the edges softened (no clicks)
   static uint32_t pos;  // samples since the chime started
   if ((int32_t)(millis() - ai_chime_until) >= 0) return pos = 0, 0;
@@ -402,6 +407,7 @@ static void ai_audio_b64(const char *v) {  // base64 PCM from a string value, in
         continue;
       }
       ring_put(play, pcm + at, m), at += m;
+      oriole_audio_wake();
     }
     if (end) return;
   }
@@ -529,6 +535,7 @@ static bool ai_connect() {
 }
 
 static void ai_disconnect() {
+  net_set_low_latency(false);
   ws_close();
   xSemaphoreGive(net_tls_mx);
   net_release();
@@ -576,6 +583,7 @@ static void ai_mic_test() {  // 3 s from the mic, then played back; the level in
     n += k;
     while (ring_space(play) < k) vTaskDelay(pdMS_TO_TICKS(10));
     ring_put(play, tmp, k);
+    oriole_audio_wake();
   }
   const float rms = n ? sqrtf((float)e / n) : 0;
   LOG("mic test: %.1f s, rms %.0f (%.1f dBFS), peak %d — playing it back\n", n / (float)AI_RATE, rms,
@@ -601,19 +609,29 @@ static void ai_task(void *) {
     if (ai_cmd_mictest && !ai_hold && !in_turn) ai_cmd_mictest = false, ai_mic_test();
     if (ai_state == AI_ERROR && millis() - ai_error_ms > 6000) ai_state = AI_IDLE;
     if (!conn) {
+      net_set_low_latency(false);
       ai_cmd_close = false;  // nothing to close (a setting changed: the next session uses it anyway)
       if (ai_state == AI_SPEAKING && !ai_playing && !ring_avail(play)) ai_state = AI_IDLE;
       if (!want) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        TickType_t wait_t = portMAX_DELAY;
+        if (ai_state == AI_SPEAKING) wait_t = pdMS_TO_TICKS(100);
+        else if (ai_state == AI_ERROR) {
+          const uint32_t el = millis() - ai_error_ms;
+          wait_t = pdMS_TO_TICKS(el < 6000 ? 6000 - el + 20 : 20);
+        }
+        ulTaskNotifyTake(pdTRUE, wait_t);
         continue;
       }
       ai_state = AI_CONNECTING;
+      net_set_low_latency(true);
       ai_net_wait = true;
       const bool net_ok = net_acquire(25000);
       ai_net_wait = false;
       if (!net_ok) {
+        net_set_low_latency(false);
         ai_fail(net_state == NET_NO_SSID ? "Set up Wi-Fi in the web controller" : "No Wi-Fi connection");
       } else if (!ai_connect()) {
+        net_set_low_latency(false);
         net_release();
       } else {
         conn = true, ai_last_ms = millis(), ai_state = ai_hold ? AI_LISTENING : AI_IDLE;
@@ -624,6 +642,8 @@ static void ai_task(void *) {
         continue;
       }
     }
+    net_set_low_latency(in_turn || ai_hold || ai_state == AI_CONNECTING || ai_state == AI_LISTENING ||
+                        ai_state == AI_THINKING || ai_state == AI_SPEAKING);
     bool ok = true;
     // A new press: the user's turn starts (after 0.3 s held, or on release if it was long enough)
     if (ai_press_new && (!ai_hold || millis() - ai_press_ms >= 300)) {

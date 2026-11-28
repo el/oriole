@@ -326,6 +326,30 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
             <option value="6">Unread alerts</option>
           </select>
         </label>
+        <label>Always On Display
+          <select data-key="aod_mode">
+            <option value="1">On for 5 min (off at night)</option>
+            <option value="2">Full on (off at night)</option>
+            <option value="0">Off (screen off when idle)</option>
+          </select>
+        </label>
+        <label>Screen timeout
+          <select data-key="idle_s">
+            <option value="10">10 seconds</option>
+            <option value="15">15 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60">60 seconds</option>
+            <option value="0">Never</option>
+          </select>
+        </label>
+        <label>Night mode (screen off &amp; BLE paused in idle)
+          <select data-key="night">
+            <option value="0">Off</option>
+            <option value="1">22:00 to 7:00</option>
+            <option value="2">23:00 to 6:00</option>
+            <option value="3">Always</option>
+          </select>
+        </label>
       </div>
       <div class="actions">
         <button id="btn-time">Set time from this computer</button>

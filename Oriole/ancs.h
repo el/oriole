@@ -9,6 +9,7 @@
 // in the net task (bt_radio): Wi-Fi comes on only when needed, Bluetooth stops and gives its memory back, then restarts
 // when Wi-Fi is off and the phone reconnects automatically.
 // Included from Oriole.ino after power.h.
+#include <esp_bt.h>
 #include <nvs.h>
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -63,10 +64,11 @@ static const char *const BT_NAME[] = {"off", "advertising", "connected", "encryp
 enum : uint8_t { BT_PEER_NONE, BT_PEER_IOS, BT_PEER_GB };
 static volatile uint8_t bt_peer = BT_PEER_NONE;
 static char bt_down[16];          // when Bluetooth last stopped, as ANCS dates are ("20261126T213245", local time)
-static volatile bool bt_forget_req, bt_restart_req;
+static volatile bool bt_forget_req, bt_restart_req, bt_night_pause;
 static volatile uint8_t bt_state = BT_OFF;
 static volatile bool bt_inited;
-static bool bt_held;
+static bool bt_held, bt_adv_slow, bt_lp_sent;
+static volatile uint32_t bt_lp_at;
 static uint16_t bt_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint8_t bt_addr_type;
 static volatile bool gb_sub;  // Gadgetbridge NUS TX subscribed (Android companion)
@@ -134,6 +136,7 @@ static void nt_push(uint32_t uid, uint8_t cat, const char *app, const char *titl
   nt_ver++;
   if (!quiet) nt_banner = e, nt_new_ver++, nt_unread++;
   portEXIT_CRITICAL(&nt_mux);
+  if (!quiet) oriole_wake_notify();
 }
 
 static void call_set(bool active, uint32_t uid, uint8_t peer, const char *name, const char *num) {
@@ -143,6 +146,7 @@ static void call_set(bool active, uint32_t uid, uint8_t peer, const char *name, 
   strlcpy(call_st.number, num ? num : "", sizeof(call_st.number));
   call_ver++;
   portEXIT_CRITICAL(&nt_mux);
+  if (active) oriole_wake_notify();
 }
 
 static void an_store(const char *app_id, const char *title, const char *msg, const char *date) {
@@ -574,6 +578,7 @@ static void bas_begin() {
   static const ble_uuid16_t BAS = BLE_UUID16_INIT(0x180F);
   bas_level = 0;
   ble_gattc_disc_svc_by_uuid(bt_conn, &BAS.u, bas_svc, nullptr);
+  if (!bt_lp_sent) bt_lp_at = millis() + 2500;  // discovery almost done -> switch to low-power BLE params soon
 }
 
 // ---------- Camera remote: BLE HID Consumer Control (0x1812, Volume Up / Volume Down) ----------
@@ -730,7 +735,7 @@ static void gb_send_battery() {
 static void gb_handshake() {
   gb_send_battery();
   delay(30);
-  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.2.1\",\"hw\":2}");
+  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.2.2\",\"hw\":2}");
   LOG("bluetooth: Gadgetbridge ready\n");
 }
 
@@ -770,6 +775,7 @@ static void gb_handle_json(const char *j) {
     bool on = true;
     gb_bool(j, "n", &on);
     find_me_on = on, find_me_ver++;
+    if (on) oriole_wake_notify();
     LOG("gadgetbridge: find device %s\n", on ? "on" : "off");
   } else if (!strcmp(t, "musicinfo")) {
     char tr[96], ar[64], al[64];
@@ -889,7 +895,7 @@ static bool hid_press(uint8_t mask) {  // press consumer control bitmask for 80 
 }
 
 // ---------- Connection ----------
-static void bt_advertise();
+static void bt_advertise(bool slow = false);
 static const char *bt_dev_name() {
   return cfg.bt_gb ? "Bangle.js Oriole" : "Oriole";
 }
@@ -898,8 +904,10 @@ static int bt_gap(ble_gap_event *ev, void *) {
   switch (ev->type) {
     case BLE_GAP_EVENT_CONNECT: {
       // A bonded phone may encrypt before this event is handled (ENC_CHANGE first): then all is under way already
-      if (ev->connect.status) return bt_advertise(), 0;
+      if (ev->connect.status) return bt_advertise(false), 0;
       bt_conn = ev->connect.conn_handle;
+      bt_adv_slow = false, bt_lp_sent = false, bt_lp_at = millis() + 6000;
+      esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_CONN_HDL0, ESP_PWR_LVL_P3);
       ble_gap_conn_desc d;
       const bool have_d = !ble_gap_conn_find(bt_conn, &d);
       if (have_d) LOG("bluetooth: connected (%02x:%02x, enc=%d)\n", d.peer_ota_addr.val[1], d.peer_ota_addr.val[0], d.sec_state.encrypted);
@@ -912,10 +920,11 @@ static int bt_gap(ble_gap_event *ev, void *) {
     case BLE_GAP_EVENT_DISCONNECT:
       LOG("bluetooth: disconnected (%d)\n", ev->disconnect.reason);
       bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, am_lost(), hid_ready = false, bas_level = 0;
+      bt_lp_at = 0, bt_lp_sent = false, bt_adv_slow = false;
       gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
       find_phone_on = false, find_phone_req = 0, gb_call_act = 0;
       call_set(false, 0, BT_PEER_NONE, "", "");
-      if (bt_state != BT_OFF && bt_state != BT_PAUSED) bt_advertise();  // not while it is being stopped
+      if (bt_state != BT_OFF && bt_state != BT_PAUSED) bt_advertise(false);  // not while it is being stopped
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
       if (ev->enc_change.status) return LOG("bluetooth: pairing failed (%d)\n", ev->enc_change.status), 0;
@@ -947,6 +956,7 @@ static int bt_gap(ble_gap_event *ev, void *) {
         gb_sub = ev->subscribe.cur_notify;
         if (gb_sub) {
           bt_peer = BT_PEER_GB, bt_state = BT_READY, gb_info_at = millis() + 1500;
+          if (!bt_lp_sent) bt_lp_at = millis() + 4000;
           portENTER_CRITICAL(&md_mux);
           md.valid = true, md.volume = -1, md_ver++;
           portEXIT_CRITICAL(&md_mux);
@@ -954,14 +964,21 @@ static int bt_gap(ble_gap_event *ev, void *) {
         LOG("bluetooth: Gadgetbridge %s\n", gb_sub ? "subscribed" : "unsubscribed");
       }
       break;
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+      ble_gap_conn_desc d;
+      if (!ev->conn_update.status && !ble_gap_conn_find(ev->conn_update.conn_handle, &d))
+        LOG("bluetooth: conn params %.1f ms, latency %u, timeout %u ms\n", d.conn_itvl * 1.25f,
+            (unsigned)d.conn_latency, (unsigned)(d.supervision_timeout * 10));
+      break;
+    }
     case BLE_GAP_EVENT_ADV_COMPLETE:
-      if (bt_state == BT_ADV) bt_advertise();
+      if (bt_state == BT_ADV) bt_advertise(true);  // fast 60 s done -> drop to low-power 1 s advertising
       break;
   }
   return 0;
 }
 
-static void bt_advertise() {
+static void bt_advertise(bool slow) {
   if (bt_conn != BLE_HS_CONN_HANDLE_NONE) return;
   const char *name = bt_dev_name();
   ble_hs_adv_fields f = {};
@@ -979,13 +996,16 @@ static void bt_advertise() {
   if (e1 || e2) LOG("bluetooth: adv fields failed (%d, %d)\n", e1, e2);
   ble_gap_adv_params p = {};
   p.conn_mode = BLE_GAP_CONN_MODE_UND, p.disc_mode = BLE_GAP_DISC_MODE_GEN;
-  p.itvl_min = BLE_GAP_ADV_ITVL_MS(300), p.itvl_max = BLE_GAP_ADV_ITVL_MS(400);
-  if (!ble_gap_adv_start(bt_addr_type, nullptr, BLE_HS_FOREVER, &p, bt_gap, nullptr)) bt_state = BT_ADV;
+  // Fast 300–400 ms for 60 s after boot/disconnect, then slow ~1.0–1.3 s (Apple ADG low-power tier)
+  p.itvl_min = BLE_GAP_ADV_ITVL_MS(slow ? 1022 : 300);
+  p.itvl_max = BLE_GAP_ADV_ITVL_MS(slow ? 1285 : 400);
+  bt_adv_slow = slow;
+  if (!ble_gap_adv_start(bt_addr_type, nullptr, slow ? BLE_HS_FOREVER : 60000, &p, bt_gap, nullptr)) bt_state = BT_ADV;
 }
 
 static void bt_on_sync() {
   ble_hs_id_infer_auto(0, &bt_addr_type);
-  if (cfg.bt_on) bt_advertise();
+  if (cfg.bt_on && !bt_night_pause) bt_advertise(false);
 }
 
 static void bt_host_task(void *) {
@@ -1006,7 +1026,25 @@ static void bt_start() {  // the net task
   const bool forget = bt_forget_req;
   if (forget) bt_forget_req = false, bt_nvs_wipe();
   const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-  if (nimble_port_init() != ESP_OK) return LOG("bluetooth: could not start\n");
+  // Configure controller with modem sleep (MAIN_XTAL) and +3 dBm TX power (instead of +9 dBm default)
+  esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+  bt_cfg.sleep_mode = ESP_BT_SLEEP_MODE_1;
+  bt_cfg.sleep_clock = ESP_BT_SLEEP_CLOCK_MAIN_XTAL;
+  bt_cfg.txpwr_dft = ESP_PWR_LVL_P3;
+  if (esp_bt_controller_init(&bt_cfg) != ESP_OK) return LOG("bluetooth: ctrl init failed\n");
+  if (esp_bt_controller_enable(ESP_BT_MODE_BLE) != ESP_OK) {
+    esp_bt_controller_deinit();
+    return LOG("bluetooth: ctrl enable failed\n");
+  }
+  const esp_err_t slp_err = esp_bt_sleep_enable();
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, ESP_PWR_LVL_P3);
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, ESP_PWR_LVL_N0);  // 0 dBm advertising
+  if (esp_nimble_init() != ESP_OK) {
+    esp_bt_sleep_disable();
+    esp_bt_controller_disable();
+    esp_bt_controller_deinit();
+    return LOG("bluetooth: could not start\n");
+  }
   ble_hs_cfg.sync_cb = bt_on_sync, ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
   ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT, ble_hs_cfg.sm_bonding = 1, ble_hs_cfg.sm_sc = 1;
   ble_hs_cfg.sm_our_key_dist = ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
@@ -1020,17 +1058,20 @@ static void bt_start() {  // the net task
   if (forget) ble_store_clear(), LOG("bluetooth: phone forgotten\n");
   nimble_port_freertos_init(bt_host_task);
   bt_inited = true;
-  LOG("bluetooth: on as \"%s\" (%u KB of internal memory)\n", bt_dev_name(),
+  LOG("bluetooth: on as \"%s\" (modem sleep %s, %u KB internal)\n", bt_dev_name(),
+      slp_err == ESP_OK ? "on" : "off",
       (unsigned)((before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) / 1024));
 }
 
-static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED — for Wi-Fi, BT_OFF — in Settings)
+static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED — Wi-Fi/night, BT_OFF — Settings)
   bt_state = why;
   if (bt_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(bt_conn, BLE_ERR_REM_USER_CONN_TERM), delay(150);
   ble_gap_adv_stop();
   nimble_port_stop();
+  esp_bt_sleep_disable();
   nimble_port_deinit();
   bt_inited = false, bt_conn = BLE_HS_CONN_HANDLE_NONE, an_busy = false, bt_state = why;
+  bt_lp_at = 0, bt_lp_sent = false, bt_adv_slow = false;
   hid_ready = false, bas_level = 0;
   gb_sub = false, gb_info_at = 0, gb_bat_at = 0, gb_rx.len = 0, bt_peer = BT_PEER_NONE;
   find_phone_on = false, find_phone_req = 0, gb_call_act = 0;
@@ -1042,21 +1083,29 @@ static void bt_stop(uint8_t why) {  // the net task: everything freed (BT_PAUSED
     localtime_r(&t, &tm);
     strftime(bt_down, sizeof(bt_down), "%Y%m%dT%H%M%S", &tm);
   }
-  LOG("bluetooth: %s\n", why == BT_PAUSED ? "paused for Wi-Fi" : "off");
+  LOG("bluetooth: %s\n", why == BT_PAUSED ? (bt_night_pause ? "paused for Night mode" : "paused for Wi-Fi") : "off");
 }
 
-// From the net task, every round: Bluetooth runs when it is on in Settings and Wi-Fi is off
+// From the net task, every round: Bluetooth runs when it is on in Settings, not paused for Night mode, and Wi-Fi is off
 static void bt_radio(bool wifi) {
-  const bool want = cfg.bt_on && !wifi;
-  if (cfg.bt_on != bt_held) bt_held = cfg.bt_on, oriole_stay_awake(bt_held);  // its controller cannot sleep
+  const bool want_bt = cfg.bt_on && !bt_night_pause;
+  const bool want = want_bt && !wifi;
+  if (want_bt != bt_held) bt_held = want_bt, oriole_stay_awake(bt_held);  // released during Night Mode -> true light sleep
   if (want && !bt_inited) bt_restart_req = false, bt_start();
-  else if (!want && bt_inited) bt_stop(wifi ? BT_PAUSED : BT_OFF);
-  else if (!want && bt_state != (wifi && cfg.bt_on ? BT_PAUSED : BT_OFF)) bt_state = wifi && cfg.bt_on ? BT_PAUSED : BT_OFF;
+  else if (!want && bt_inited) bt_stop((wifi || bt_night_pause) && cfg.bt_on ? BT_PAUSED : BT_OFF);
+  else if (!want && bt_state != ((wifi || bt_night_pause) && cfg.bt_on ? BT_PAUSED : BT_OFF))
+    bt_state = (wifi || bt_night_pause) && cfg.bt_on ? BT_PAUSED : BT_OFF;
   if (want && (bt_forget_req || bt_restart_req)) {  // forget or name changed: restart cleanly
     bt_restart_req = false;
     bt_stop(BT_OFF);
     bt_start();
   }
+}
+
+static void bt_set_night_pause(bool on) {  // power.h: pause BLE during Night Mode idle for true light sleep
+  if (bt_night_pause == on) return;
+  bt_night_pause = on;
+  if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
 static void bt_forget() {  // the bond goes; the phone must forget "Oriole" too, then pair again
@@ -1097,6 +1146,13 @@ static void bt_poll() {  // from loop(): timeouts, queued clears, call actions, 
   }
   if (bas_level && bt_conn != BLE_HS_CONN_HANDLE_NONE && millis() - bas_at > 600000)  // iOS BAS battery refresh
     bas_at = millis(), ble_gattc_read(bt_conn, bas_level, bas_got, nullptr);
+  if (bt_conn != BLE_HS_CONN_HANDLE_NONE && !bt_lp_sent && bt_lp_at && (int32_t)(millis() - bt_lp_at) >= 0) {
+    // Request Apple ADG & Android compliant low-power connection params (75–120 ms, slave latency 6 -> ~0.84 s idle wake)
+    ble_gap_upd_params up = {};
+    up.itvl_min = 60, up.itvl_max = 96, up.latency = 6, up.supervision_timeout = 500;
+    ble_gap_update_params(bt_conn, &up);
+    bt_lp_sent = true, bt_lp_at = 0;
+  }
   if (gb_sub && gb_info_at && (int32_t)(millis() - gb_info_at) >= 0) gb_info_at = 0, gb_handshake();
   if (gb_sub && gb_bat_at && millis() - gb_bat_at > 600000) gb_send_battery();
 }

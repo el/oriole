@@ -46,9 +46,10 @@ typedef void (*OrioleDraw)();            // оба ядра, на каждую �
 bool oriole_begin(OrioleUpdate update, OrioleDraw draw, const OrioleConfig &cfg = OrioleConfig());
 void oriole_loop();  // в loop(): команды из порта, журнал, приборы
 void oriole_brightness(uint8_t level);
-// Экран: погасить панель (команда 0x28) — плата работает дальше, кадры рисуются в память панели, касания не
-// берутся; включить — снова видна (0x29). Яркость плавно — oriole_brightness в каждом кадре
+// Экран: погасить панель (0x28 + 0x10 Sleep-In) — контроллер уходит в сон; включить — 0x11 + 120 мс + 0x29.
+// Яркость плавно — oriole_brightness в каждом кадре; Idle Mode (0x39/0x38) — для Always On (8 цветов, меньше ток).
 void oriole_display_on(bool on);
+void oriole_display_idle(bool on);
 bool oriole_display_is_on();
 bool oriole_boot_click();  // кнопку BOOT (GPIO0) нажали — в этом кадре, раз на нажатие (команда boot — то же из порта)
 // Кнопка PWR — её читает чип питания AXP2101 (опрос раз в 100 мс): что было с прошлого вызова — биты ORIOLE_PWR_*.
@@ -83,6 +84,7 @@ void oriole_audio_volume(int v);  // 0..100 (громкость кодека; 60
 int oriole_audio_get_volume();
 int oriole_audio_rate();          // the I2S sample rate (0 — oriole_audio_begin not called yet)
 uint32_t oriole_audio_underruns();  // times the speaker ran out of samples while on (the sound task was late)
+void oriole_audio_wake();           // wake codec/I2S immediately when audio/chime starts
 // Microphones: the ES7210 (I2C 0x40, two mics), on the speaker's I2S in full duplex — the same sample rate
 // (oriole_audio_begin first). On: the sink is called from the mic task (core 0) with n mono 16-bit samples (256 at a
 // time); off: the channel stops and the mics power down. Gain 0..37 dB (steps of 3, then 34.5, 36, 37.5); channel:
@@ -108,18 +110,21 @@ bool oriole_finger_blocked();
 // спящую не прошить), а только «притворяется»: те же пробуждения, тот же oriole_woke(), кадры идут как обычно.
 // Кнопка PWR не будит: её сигнал к ESP32 не подведён. Время во сне считает быстрый RC-генератор ÷ 256: ~0,03 %
 // (по умолчанию медленный — спешил на 0,5 %)
-enum : uint8_t { ORIOLE_WAKE_TOUCH = 1, ORIOLE_WAKE_BOOT, ORIOLE_WAKE_MOTION, ORIOLE_WAKE_TIMER };
+enum : uint8_t { ORIOLE_WAKE_TOUCH = 1, ORIOLE_WAKE_BOOT, ORIOLE_WAKE_MOTION, ORIOLE_WAKE_TIMER, ORIOLE_WAKE_EXT };
 void oriole_sleep(uint32_t ms = 0);  // из update; уже спит («притворяясь») — только новый таймер
 uint8_t oriole_woke();               // в update: первый кадр после сна — чем разбудили (ORIOLE_WAKE_*), иначе 0
-bool oriole_asleep();                // «притворяется» спящей (от USB): update идёт, но скетчу лучше ничего не менять
+bool oriole_asleep();                // «притворяется» спящей (от USB/BLE): update стоит, пока не разбудят
 void oriole_sleep_on_usb(bool on);   // спать по-настоящему и от USB (проверки; по умолчанию нет)
 void oriole_stay_awake(bool hold);   // не засыпать по-настоящему, пока держат (Wi-Fi, звук): счётчик, true/false парами
+void oriole_wake_notify();           // разбудить спящую (awake-idle) задачу кадров: уведомление, звонок, PWR, команда
+void oriole_sleep_wake_sources(bool touch, bool motion);  // какие внешние источники могут будить из сна
 // Датчик движения QMI8658 (I2C 0x6B): «пробуждение по движению» — сам следит за акселерометром и переключает INT1
-// (GPIO21) на каждом отсчёте выше порога (128 раз в секунду). Лежащая плата при 150 мг молчит, подъём — срабатывает.
+// (GPIO21) на каждом отсчёте выше порога (21 Гц low-power). Лежащая плата молчит, подъём — срабатывает.
 // Будит, только если плата перед этим пролежала спокойно 1,5 с: усыпили в руке (BOOT) — не проснётся, пока её не
 // положат и снова не возьмут.
 // Звать в setup (ждёт датчик до 0,5 с); других данных датчик в этом режиме не даёт. Нужен тач (cfg.touch): шина его
-bool oriole_motion_begin(int mg = 150);
+bool oriole_motion_begin(int mg = 250);
+void oriole_motion_enable(bool on);  // power down / restore QMI8658 accelerometer (e.g. Night Mode); safe from any task
 bool oriole_motion_data(bool on);  // true: wake-on-motion off, so oriole_accel has data; false: back on (I2C)
 bool oriole_accel(float *x, float *y, float *z);  // the accelerometer, g (after oriole_motion_begin; not from the frame task)
 uint32_t oriole_motion_count();      // сколько раз сработал с запуска (растёт, пока плату двигают)

@@ -9,10 +9,19 @@
 // ---------- Text that fits: one line with "…", or wrapped into lines ----------
 static void fit_text(char *dst, size_t n, const OrioleFont &f, const char *src, float w) {
   strlcpy(dst, src, n);
+  // If strlcpy cut inside a multi-byte UTF-8 sequence, trim the incomplete trailing bytes
+  size_t len = strlen(dst);
+  while (len && (dst[len - 1] & 0xC0) == 0x80) len--;
+  if (len && (uint8_t)dst[len - 1] >= 0xC0) {
+    const uint8_t lead = (uint8_t)dst[len - 1];
+    const size_t need = (lead >> 5) == 6 ? 2 : (lead >> 4) == 14 ? 3 : 4;
+    if (strlen(dst) - (len - 1) < need) dst[len - 1] = 0;
+  }
   for (char *p = dst; *p; p++)
     if (*p == '\n') *p = ' ';
   if (oriole_text_width(f, dst) <= w) return;
   for (size_t k = strlen(dst); k > 0; k--) {
+    if ((dst[k] & 0xC0) == 0x80) continue;  // never split a multi-byte UTF-8 character
     dst[k] = 0;
     if (k + 4 < n) strcpy(dst + k, "…");
     if (oriole_text_width(f, dst) <= w) return;

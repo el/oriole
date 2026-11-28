@@ -2,9 +2,9 @@
 #pragma once
 #include <Oriole.h>
 
-extern const OrioleFont t_title;  // GoogleSansFlex.ttf 34 px, 104 glyphs, line 43, baseline 33
-extern const OrioleFont t24;  // GoogleSansFlex.ttf 24 px, 104 glyphs, line 31, baseline 24
-extern const OrioleFont t20;  // GoogleSansFlex.ttf 20 px, 103 glyphs, line 26, baseline 20
+extern const OrioleFont t_title;  // GoogleSansFlex.ttf 34 px, 122 glyphs, line 43, baseline 33
+extern const OrioleFont t24;  // GoogleSansFlex.ttf 24 px, 122 glyphs, line 31, baseline 24
+extern const OrioleFont t20;  // GoogleSansFlex.ttf 20 px, 122 glyphs, line 26, baseline 20
 extern const OrioleFont n48;  // GoogleSansFlex.ttf 48 px, 15 glyphs, line 61, baseline 47
 extern const OrioleFont ic24;  // fa-solid-900.ttf 24 px, 24 glyphs, line 26, baseline 22
 extern const OrioleFont ic18;  // fa-solid-900.ttf 18 px, 3 glyphs, line 20, baseline 17

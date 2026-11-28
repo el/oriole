@@ -735,7 +735,7 @@ static void gb_send_battery() {
 static void gb_handshake() {
   gb_send_battery();
   delay(30);
-  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.2.2\",\"hw\":2}");
+  gb_send_json("{\"t\":\"ver\",\"fw\":\"2.2.3\",\"hw\":2}");
   LOG("bluetooth: Gadgetbridge ready\n");
 }
 

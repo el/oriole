@@ -74,7 +74,11 @@ static void as_status_text(char *s, size_t n) {
   else if (!wifi) snprintf(s, n, "Set up Wi-Fi in the web controller");
   else if (!key) snprintf(s, n, "Add a Gemini API key in the web controller");
   else snprintf(s, n, "Hold BOOT to talk");
-  while (strlen(s) > 4 && oriole_text_width(t20, s) > 400) strcpy(s + strlen(s) - 4, "…");  // fits the screen
+  while (strlen(s) > 4 && oriole_text_width(t20, s) > 400) {  // fits the screen (UTF-8 safe)
+    size_t k = strlen(s) - 4;
+    while (k > 0 && (s[k] & 0xC0) == 0x80) k--;
+    strcpy(s + k, "…");
+  }
 }
 
 // What the font can draw: curly quotes and dashes as ASCII, line breaks as spaces, other letters dropped

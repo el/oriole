@@ -5,7 +5,7 @@ Usage (from repo root):
 Reads <sketch>/assets/oriole.conf, writes <sketch>/src/oriole_assets.h and .cpp. Previews -> build/oriole_assets/<sketch>/.
 
 oriole.conf — one line per asset (# — comment; font paths relative to tools/fonts, image paths relative to sketch dir):
-  font  NAME  FILE.ttf  SIZE_PX  SET...        # set: digits latin cyrillic punct, "custom chars", or 0xF004 codes
+  font  NAME  FILE.ttf  SIZE_PX  SET...        # set: digits latin punct, "custom chars", or 0xF004 codes
                                                # (Font Awesome icons as a font: placed inline like text glyphs)
                                                # variable font: @wght=500,ROND=100 — axes (opsz defaults to size)
   icon  NAME  FILE.ttf  SIZE_PX  0xCODE        # glyph from font (Font Awesome) -> mask, tinted when drawn
@@ -33,7 +33,6 @@ FONTS = os.path.join(ROOT, "tools/fonts")
 SETS = {
     "digits": "0123456789",
     "latin": "".join(chr(c) for c in range(0x20, 0x7F)),
-    "cyrillic": "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя",
     "punct": " .,:;!?-–—+−%°«»…·/()",
 }
 

@@ -1,35 +1,35 @@
-// Движок кадров Oriole: по сигналу TE рисует и отправляет только пачки строк с изменениями.
+// Oriole frame engine: on TE, renders and transmits only bands with damage.
 //
-//   задача кадров (ядро 1)                         помощник (ядро 0)
-//     ждёт TE
-//     изменения прошлого update → пачки с изменениями
-//     для каждой: буфер (ждёт на семафоре) ───→     правая часть (если пачка широкая): чёрный фон + draw
-//                 левая часть: чёрный фон + draw
-//                 ждёт помощника ←───              готово
-//                 в очередь DMA (не ждёт)
-//     ждёт, пока всё уйдёт
-//     update(dt) — следующий кадр; изменений нет — следующий кадр не рисуется вовсе
+//   frame task (core 1)                            helper (core 0)
+//     waits for TE
+//     damage from last update → dirty bands
+//     for each: buffer (waits on semaphore) ───→     right half (if band is wide): black fill + draw
+//               left half: black fill + draw
+//               waits for helper ←───                done
+//               enqueue DMA (non-blocking)
+//     waits for all DMA transfers to finish
+//     update(dt) — next frame; if no damage, next frame is skipped completely
 //
-// В пачке перерисовывается и уходит не весь круг, а только столбцы с изменениями (объединение по пачке).
+// Within a band, only damaged columns are redrawn and sent (horizontal union per band), not the entire circle.
 //
-// Без разрыва (дисплей сам 60 раз в секунду проходит свою память сверху вниз, ~34 мкс на строку, проход начинается
-// с концом паузы TE). Строки одного кадра должны попасть в один и тот же проход, есть два способа:
-//   * впереди прохода — лёгкий кадр: пишем сразу после TE, каждая пачка успевает раньше, чем до неё дойдёт проход
-//     (у верхней строки — 0,6 мс, у нижней — 16 мс). Задержка от расчёта до экрана — меньше;
-//   * вслед за проходом — тяжёлый кадр: пачку отправляем, только когда текущий проход её миновал, а следующий
-//     покажет кадр целиком. У каждой пачки — почти весь период 16,6 мс, но кадр на экране на проход позже.
-// Какой выбрать — по оценке: рисование пачек (по прошлым кадрам) и очередь на шине против срока каждой «впереди».
+// Tear-free (the display scans its GRAM top-to-bottom 60 times/s, ~34 us/row, starting at the end of TE blanking).
+// All rows of a frame must land in the same scan pass; there are two modes:
+//   * ahead of the scan — light frame: write immediately after TE so every band finishes before the scan reaches it
+//     (0.6 ms budget at top row, 16 ms at bottom). Lower latency from update to glass;
+//   * behind the scan — heavy frame: send each band only after the current scan has passed it, so the next scan
+//     displays the complete frame. Every band gets nearly the full 16.6 ms period, at +1 scan of latency.
+// Choice is estimated from per-band draw costs (from recent frames) and bus queueing vs each band's "ahead" deadline.
 //
-// Ровный шаг движения (как Choreographer в Android: время кадра — от сигнала дисплея, а не от того, когда считали):
-//   * время анимации — момент, когда кадр покажет экран: перед update решаем, с какого TE кадр начнётся и пойдёт ли
-//     вслед за проходом, и берём начало этого прохода. Раньше брали время самого update — оно гуляет с ценой кадра
-//     (лёгкий кадр кончился через 2 мс после TE, тяжёлый — через 10), и шаг движения на экране гулял так же;
-//   * способ не меняется посреди движения: переход «впереди → вслед» показывает прошлый кадр дважды, обратный
-//     (два кадра в один проход) — один не показывает вовсе. Раз пошли вслед — так и идём, пока движение не встанет
-//     (кадр без изменений) или кадры долго лёгкие с запасом; тогда обратно «впереди», а чтобы два кадра не попали в
-//     один проход, новый ждёт следующего TE (проход тот же, что был бы вслед, — ничего не теряется).
-// Замер Oriole (лента, бросок): было 10 смен способа на 80 кадров — 6 кадров дважды, 6 ни разу, шаг движения
-// гулял до 14 мс (tools/trace.py: «кадры на экране»).
+// Even motion cadence (like Android Choreographer: frame timestamp comes from display vsync, not compute time):
+//   * animation clock — the moment the display will show the frame: before update we decide which TE the frame starts
+//     on and whether it chases the scan, and take that scan's start time. Using update's wall time jitters with frame
+//     cost (light frame ends 2 ms after TE, heavy at 10 ms), causing visible motion step jitter;
+//   * mode does not flip mid-motion: switching ahead → behind shows the previous frame twice; the reverse (two frames
+//     in one scan) drops one completely. Once chasing, stay chasing until motion stops (an unchanged frame) or frames
+//     stay comfortably light for a while; when returning to ahead, wait an extra TE so two frames don't share one scan
+//     (it lands on the same scan it would have behind the scan — nothing is lost).
+// Oriole benchmark (feed fling): previously 10 mode flips in 80 frames — 6 doubled frames, 6 dropped frames, motion
+// step jitter up to 14 ms (tools/trace.py: "frames on screen").
 #include "oriole_internal.h"
 
 #pragma GCC optimize("O3", "fast-math")
@@ -41,10 +41,10 @@ static OrioleConfig cfg;
 static OrioleUpdate m_update;
 static OrioleDraw m_draw;
 
-// ---------- Что изменилось: по пачке — отрезок столбцов ----------
-static int16_t dmg_x0[ORIOLE_BANDS], dmg_x1[ORIOLE_BANDS];  // x1 < x0 — пачка чистая
+// ---------- Damage tracking: dirty column span per band ----------
+static int16_t dmg_x0[ORIOLE_BANDS], dmg_x1[ORIOLE_BANDS];  // x1 < x0 means band is clean
 static portMUX_TYPE dmg_mux = portMUX_INITIALIZER_UNLOCKED;
-static int16_t chord_x0[ORIOLE_BANDS], chord_x1[ORIOLE_BANDS];  // круг экрана в пачке (чётный — нечётный)
+static int16_t chord_x0[ORIOLE_BANDS], chord_x1[ORIOLE_BANDS];  // circular screen chord per band (even..odd)
 
 static void chords() {
   const float c = (ORIOLE_W - 1) / 2.0f, R = ORIOLE_W / 2.0f;
@@ -77,7 +77,7 @@ void oriole_damage_all() {
   oriole_damage(0, 0, ORIOLE_W - 1, ORIOLE_H - 1);
 }
 
-// ---------- Время анимаций ----------
+// ---------- Animation clock ----------
 static uint64_t m_clock;
 static volatile bool vt_paused, vt_fixed;
 static volatile int vt_steps;
@@ -90,10 +90,10 @@ uint32_t oriole_ms() {
   return (uint32_t)(m_clock / 1000);
 }
 
-// ---------- Запись кадров (rec): как в AmoledMotion, но кадр — изменения поверх прошлого ----------
-// Записи (чётной длины): 'F' 0 номер(2) TE(4) начало_мкс(4) часы_мкс(4) 0(4); 'S' 0 номер(2) y(2) x0(2)
-// пикселей(2) слов(2) слова…; 'E' 0 номер(2) кадр_мкс(4) пропущено_TE(2) 0(2). Сжатие: слово с битом 0x8000 —
-// столько чёрных пикселей, иначе — столько пикселей следом. На Mac кадр собирается поверх прошлого
+// ---------- Frame recorder (rec): like AmoledMotion, but each frame stores deltas over the previous ----------
+// Records (even byte length): 'F' 0 num(2) TE(4) start_us(4) clock_us(4) 0(4); 'S' 0 num(2) y(2) x0(2)
+// pixels(2) words(2) words...; 'E' 0 num(2) frame_us(4) missed_TE(2) 0(2). RLE: word with bit 0x8000 =
+// run of that many black pixels; otherwise that many literal pixels follow. Reconstructed incrementally on Mac
 static uint8_t *rec_pool[2];
 static uint32_t rec_cap, rec_len[2];
 static volatile int rec_left;
@@ -110,7 +110,7 @@ static void rec_put(int pool, char kind, const uint32_t *v, int n32, uint16_t ex
   rec_len[pool] += 8 + n32 * 4;
 }
 
-static void __attribute__((noinline, noclone)) rec_band(int pool) {  // во флеше: нужна только при записи
+static void __attribute__((noinline, noclone)) rec_band(int pool) {  // in flash: only needed when recording
   const int step = rec_half ? 2 : 1;
   const int n = (hb.x1 - hb.x0) / step + 1;
   if (n <= 0) return;
@@ -151,7 +151,7 @@ static void cmd_rec(const char *a) {
     for (int p = 0; p < 2; p++)
       for (uint32_t i = 0; i < rec_len[p]; i++) sum += rec_pool[p][i];
     oriole_serial_binary(true);
-    // 6-е поле 1: кадры — изменения поверх прошлого (record.py собирает их по очереди)
+    // 6th field = 1: frames are deltas over the previous frame (record.py composites them sequentially)
     Serial.printf("REC %lu %lu %d %u %d 1\n", (unsigned long)rec_len[0], (unsigned long)rec_len[1], rec_half ? 2 : 1,
                   (unsigned)rec_no, ORIOLE_W);
     for (int p = 0; p < 2; p++)
@@ -196,17 +196,17 @@ static void cmd_rec(const char *a) {
   rec_half = strcmp(mode, "full") != 0;
   rec_first = true;
   rec_left = n;
-  oriole_damage_all();  // первый кадр записи — целиком, дальше — изменения
+  oriole_damage_all();  // first recorded frame is full, subsequent frames are deltas
   LOG("rec: %d frames, %s, %lu KB\n", n, rec_half ? "half" : "full", (unsigned long)(rec_cap * 2 / 1024));
 }
 
-// ---------- Помощник на ядре 0 ----------
+// ---------- Core 0 helper ----------
 static SemaphoreHandle_t half_go, half_done;
 static volatile int job_y, job_rows, job_x0, job_x1, job_bx, job_w;
 static uint16_t *volatile job_buf;
 static volatile uint32_t job_us;
 
-static void clear_part() {  // чёрный фон своей части пачки
+static void clear_part() {  // fill this core's slice of the band with black
   const uint32_t c0 = hp_on ? esp_cpu_get_cycle_count() : 0;
   for (int r = 0; r < hb.rows; r++) memset(hb.buf + r * hb.w + (hb.x0 - hb.bx), 0, (hb.x1 - hb.x0 + 1) * 2);
   if (hp_on) hp_cyc[xPortGetCoreID()][HP_CLEAR] += esp_cpu_get_cycle_count() - c0;
@@ -226,12 +226,12 @@ static void helper_task(void *) {
   }
 }
 
-// ---------- Скриншот и замер: весь кадр одним ядром в память ----------
+// ---------- Screenshot & benchmark: render full frame on one core into RAM ----------
 static uint16_t *volatile shot_buf;
 static volatile bool shot_req, shot_ready, bench_ring_req;
 
-static void render_full(uint16_t *dst, bool swap) {  // dst — 466×466 в PSRAM
-  // Пачка — во внутренней памяти, как у настоящего кадра: иначе замер bench врёт (запись в PSRAM медленная)
+static void render_full(uint16_t *dst, bool swap) {  // dst is 466×466 in PSRAM
+  // Band buffer in internal RAM like a real frame, otherwise bench lies (PSRAM writes are slow)
   static uint16_t *tmp;  // in PSRAM: kept for good, and internal RAM is for Wi-Fi and Bluetooth (bench reads slower)
   if (!tmp) tmp = (uint16_t *)heap_caps_malloc(ORIOLE_ROWS * ORIOLE_W * 2, MALLOC_CAP_SPIRAM);
   if (!tmp) tmp = (uint16_t *)heap_caps_malloc(ORIOLE_ROWS * ORIOLE_W * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -247,7 +247,7 @@ static void render_full(uint16_t *dst, bool swap) {  // dst — 466×466 в PSRA
   hb = saved;
 }
 
-// ---------- Задача кадров ----------
+// ---------- Frame task ----------
 struct Stats {
   uint32_t ticks, drawn, bands, px, sum_us, max_us, missed, update_us, update_max, chased, late;
 };
@@ -257,21 +257,21 @@ static volatile bool report_ready;
 static volatile int bright_req = -1, power_req = -1, idle_req = -1;
 static volatile bool disp_on = true, boot_cmd;
 static int16_t split[ORIOLE_BANDS];
-// Когда граница пачки делилась в последний раз (номер кадра): старая граница — от другой картинки (экран стоял, потом
-// сменился целиком: первый кадр перехода Settings — правое ядро 18 мс, левое 6), начинать с середины
+// Frame number when this band was last split: a stale split comes from a different screen (e.g. idle screen switched
+// completely: first frame of Settings transition took 18 ms on right core, 6 ms on left), so restart from midpoint
 static uint32_t split_seq[ORIOLE_BANDS], frame_seq;
-// Сколько рисовалась каждая пачка в прошлых кадрах, мкс: середина с кольцами и цифрами в разы дороже краёв — по
-// среднему выбор ошибался. Только рисование: ожидание буфера (очередь на шине) оценка считает сама — вслед за
-// проходом его нет, и по такой цене кадр «впереди» казался легче, чем есть
+// Per-band draw time from recent frames (us): middle bands with rings/digits are much heavier than edges — an average
+// mispredicted the mode. Draw time only: buffer wait (bus queue) is modeled explicitly below — behind-the-scan has no
+// queue wait, which otherwise made ahead-of-scan look lighter than it really is
 static float band_cost[ORIOLE_BANDS];
-static float us_per_px;  // передача пикселя по шине: QSPI — 4 бита за такт, 2 байта на пиксель
+static float us_per_px;  // bus time per pixel: QSPI = 4 bits/clock, 2 bytes/pixel
 
-// Успеет ли кадр впереди прохода: каждая пачка должна уйти на шину раньше, чем до неё дойдёт проход. Пачка ждёт
-// свободный буфер (рисование обгоняет шину не больше чем на столько пачек, сколько буферов), рисуется (цена по
-// прошлым кадрам × k) и встаёт в очередь на шину. start — сколько мкс прошло от TE до начала кадра
+// Whether the frame fits ahead of the scan: each band must hit the bus before the scan reaches it. Each band waits for
+// a free buffer (rendering runs ahead of the bus by at most nb bands), draws (recent cost × k), and queues on the bus.
+// start is us elapsed since TE
 static bool fits_ahead(const int16_t *fx0, const int16_t *fx1, float start, float blank, float row_us, float k) {
   const int nb = hd_buffers();
-  float draw = start + 100, bus = draw, ends[4] = {};  // ends — когда освободится буфер каждой из последних пачек
+  float draw = start + 100, bus = draw, ends[4] = {};  // ends: when each recent band's buffer becomes free
   int n = 0;
   for (int b = 0; b < ORIOLE_BANDS; b++) {
     if (fx0[b] > fx1[b]) continue;
@@ -287,7 +287,7 @@ static bool fits_ahead(const int16_t *fx0, const int16_t *fx1, float start, floa
   return true;
 }
 
-// Ждать до момента t (мкс): долго — спим, остаток — крутимся
+// Wait until timestamp t (us): sleep for the bulk, spin for the remainder
 static void wait_until(uint32_t t) {
   int32_t left = (int32_t)(t - trace_now());
   if (left > 2500) vTaskDelay(pdMS_TO_TICKS(left / 1000 - 1));
@@ -308,20 +308,20 @@ static void frame_task(void *) {
   uint32_t report_at = millis() + cfg.report_ms;
   bool frame_new = true;
   uint32_t frame_clock = 0;
-  // План следующего кадра (решается перед update): с какого TE начать, идти ли вслед за проходом, какой проход его
-  // покажет и когда. Проход s — тот, что начинается после TE номер s
+  // Next frame plan (decided before update): which TE to start on, whether to chase the scan, which scan will show it
+  // and when. Scan s is the scan starting after TE number s
   uint32_t plan_te = hd_te_count() + 1, plan_show = plan_te, show_t = trace_now(), last_show = 0;
   bool plan_chase = false, sticky = false;
-  int roomy = 0;  // сколько кадров подряд, идущих вслед, легко успели бы впереди
-  float lead_avg = 16000;  // от расчёта кадра до его показа, мкс, в среднем
+  int roomy = 0;  // consecutive behind-the-scan frames that would have easily fit ahead
+  float lead_avg = 16000;  // average time from frame compute to display, us
   for (;;) {
-    // Просыпание панели из 0x10 Sleep-In — до ожидания TE (пока спит, сигнала TE нет)
+    // Wake panel from 0x10 Sleep-In before waiting for TE (no TE pulses while asleep)
     const bool woke_panel = (power_req == 1);
     if (woke_panel) hd_set_power(true), power_req = -1;
-    // Ждём свой TE; если он уже пришёл, пока рисовался прошлый кадр (тяжёлый, вслед за проходом), — начинаем сразу
+    // Wait for planned TE; if it already fired while rendering the previous frame (heavy, behind scan), start right away
     if (hd_panel_is_on()) hd_wait_te(plan_te, 50);
     const uint32_t te = hd_te_count();
-    if (!stats.ticks && !report.ticks) hc_stage(6);  // первый кадр
+    if (!stats.ticks && !report.ticks) hc_stage(6);  // first frame
     stats.ticks++;
     if (idle_req >= 0) hd_set_idle(idle_req != 0), idle_req = -1;
     if (!woke_panel && bright_req >= 0) hd_set_brightness(bright_req), bright_req = -1;
@@ -336,12 +336,12 @@ static void frame_task(void *) {
 
     const uint32_t t0 = trace_now();
     int bands = 0, px = 0;
-    // Впереди прохода или вслед за ним: как решено в плане, но если кадр впереди не успеет — вслед (иначе разрыв)
+    // Ahead of or behind the scan: follow the plan, but fall back to behind if ahead won't make it (prevent tearing)
     const uint32_t te_t = hd_te_rise(), blank = hd_te_blank(), period = hd_te_period() ? hd_te_period() : 16650;
     const float row_us = (float)(period - blank) / ORIOLE_H;
-    const uint32_t scan = te_t + blank;  // начало прохода после этого TE
+    const uint32_t scan = te_t + blank;  // start of active scan after this TE
     const bool chase = plan_chase || !fits_ahead(fx0, fx1, t0 - te_t, blank, row_us, 1.15f);
-    const bool light = chase && fits_ahead(fx0, fx1, 0, blank, row_us, 1.5f);  // успел бы впереди с запасом
+    const bool light = chase && fits_ahead(fx0, fx1, 0, blank, row_us, 1.5f);  // would fit ahead with headroom
     rec_cur = rec_left > 0 && (frame_new || rec_first) && !rec_over && rec_len[1] + 64 < rec_cap;
     frame_seq++;
     for (int b = 0; hd_panel_is_on() && b < ORIOLE_BANDS; b++) {
@@ -356,8 +356,8 @@ static void frame_task(void *) {
       const int y = b * ORIOLE_ROWS, rows = min(ORIOLE_ROWS, ORIOLE_H - y), w = x1 - x0 + 1;
       uint16_t *buf = hd_buffer();
       const uint32_t c0 = trace_now();
-      if (cfg.two_cores && w >= 160) {  // широкая пачка — пополам; граница — туда, где работы меньше
-        const bool fresh = frame_seq - split_seq[b] <= 3;  // делилась в одном из 3 прошлых кадров
+      if (cfg.two_cores && w >= 160) {  // wide band — split across cores; shift split toward lighter side
+        const bool fresh = frame_seq - split_seq[b] <= 3;  // split in one of the last 3 frames
         int sx = fresh && split[b] > x0 + 32 && split[b] < x1 - 32 ? split[b] : ((x0 + x1) / 2) & ~1;
         job_buf = buf, job_y = y, job_rows = rows, job_x0 = sx, job_x1 = x1, job_bx = x0, job_w = w;
         xSemaphoreGive(half_go);
@@ -381,7 +381,7 @@ static void frame_task(void *) {
         trace_span(TR_BAND, c0, b);
       }
       band_cost[b] = band_cost[b] * 0.5f + 0.5f * (float)(trace_now() - c0);
-      if (chase) wait_until(scan + (uint32_t)((y + rows) * row_us) + 40);  // текущий проход миновал пачку
+      if (chase) wait_until(scan + (uint32_t)((y + rows) * row_us) + 40);  // current scan has passed this band
       hd_send(x0, y, w, rows);
       bands++, px += w * rows;
     }
@@ -391,22 +391,22 @@ static void frame_task(void *) {
       hd_wait_idle();
       trace_span(TR_FINISH, f0);
       frame_us = trace_now() - t0;
-      missed = (int32_t)(te - plan_te) > 0 ? te - plan_te : 0;  // кадр начался позже своего TE
+      missed = (int32_t)(te - plan_te) > 0 ? te - plan_te : 0;  // frame started past its planned TE
       trace_span(TR_FRAME, t0, min(missed, (uint32_t)255) | (chase ? 256 : 0), t0 + frame_us);
       stats.drawn++, stats.bands += bands, stats.px += px, stats.sum_us += frame_us, stats.missed += missed;
       stats.chased += chase;
       stats.max_us = max(stats.max_us, frame_us);
-      // Показан не тем проходом, по которому считалось его время: впереди не успел (прошлый кадр — дважды) или начат
-      // поздно
+      // Shown on a different scan than its timestamp was computed for: fell back from ahead (prev doubled) or started
+      // late
       last_show = te + chase;
       stats.late += last_show != plan_show;
-      // Вслед за проходом — до конца движения; обратно впереди — только после полсекунды лёгких кадров подряд
+      // Stay behind the scan until motion ends; return to ahead only after half a second of consecutive light frames
       roomy = light ? roomy + 1 : 0;
       sticky = chase && roomy < 30;
     } else {
-      sticky = false, roomy = 0;  // ничего не движется — сменить способ можно незаметно
+      sticky = false, roomy = 0;  // nothing moving — safe to switch mode invisibly
     }
-    if (woke_panel) {  // свежий кадр уже в GRAM — поднимаем яркость без вспышки старого кадра
+    if (woke_panel) {  // fresh frame is now in GRAM — restore brightness without flashing the stale frame
       if (bright_req >= 0) hd_set_brightness(bright_req), bright_req = -1;
       else hd_restore_brightness();
     }
@@ -422,10 +422,10 @@ static void frame_task(void *) {
       }
     }
     rec_cur = false;
-    hp_frame_end();  // скетч попросил уснуть (oriole_sleep) — здесь: кадр уже на экране, шина свободна
+    hp_frame_end();  // sketch requested sleep (oriole_sleep) — handle here while frame is on screen and bus is idle
 
-    // План следующего кадра: начать с ближайшего TE (уже пришёл — сразу), способ — как сейчас. Два кадра в один проход
-    // не ставим: после «вслед» кадр «впереди» ждёт ещё один TE
+    // Plan the next frame: start on the nearest TE (immediately if already arrived), keep current mode. Never put two
+    // frames in the same scan: switching behind → ahead waits one extra TE
     const uint32_t p0 = trace_now();
     uint32_t te_now, te_now_t;
     hd_te_snapshot(&te_now, &te_now_t);
@@ -433,15 +433,15 @@ static void frame_task(void *) {
     plan_te = te_now != te ? te_now : te_now + 1;
     if ((int32_t)(plan_te + plan_chase - last_show) <= 0) plan_te = last_show + 1 - plan_chase;
     plan_show = plan_te + plan_chase;
-    // Время анимации — начало прохода, который покажет кадр. Нет сигнала TE (панель молчит) — часы платы, как раньше
+    // Animation clock — start of the scan that will show the frame. If TE is absent (panel silent), use board clock
     const uint32_t te_per = hd_te_period(), show_prev = show_t;
     show_t = te_per ? te_now_t + (plan_show - te_now) * te_per + hd_te_blank() : p0;
     trace_mark(TR_CLOCK, (uint16_t)constrain((int32_t)(show_t - p0), 0, 65535), plan_chase);
-    // Палец — за (среднее «расчёт → показ» + 8 мс) до показа: шаг ровно как у кадров, и почти всегда между двумя
-    // отчётами тача (они раз в ~10 мс, не в такт экрану). Среднее, а не текущее: иначе шаг гулял бы с ценой кадра
+    // Finger sample time: (avg compute→display + 8 ms) before display — matches frame cadence and almost always falls
+    // between two touch reports (~10 ms apart, unsynced to display). Average rather than instantaneous to avoid jitter
     lead_avg += (constrain((int32_t)(show_t - p0), 0, 50000) - lead_avg) * 0.05f;
     hf_finger_t = show_t - (uint32_t)(lead_avg + 8000);
-    // Виртуальное время — в паузе только по шагам (ровно 1/60 с)
+    // Virtual clock — while paused, advances only on explicit steps (exact 1/60 s)
     float dt = constrain((int32_t)(show_t - show_prev) / 1e6f, 0.001f, 0.1f);
     frame_new = !vt_paused || vt_steps > 0;
     if (vt_paused && frame_new) vt_steps--, trace_mark(TR_STEP, vt_steps);
@@ -449,7 +449,7 @@ static void frame_task(void *) {
     if (frame_new) {
       m_clock += (uint32_t)(dt * 1e6f + 0.5f);
       frame_clock = (uint32_t)m_clock;
-      oriole_subpixel = false;  // каждый кадр заново: кому нужно — ставит в update
+      oriole_subpixel = false;  // reset every frame: opt in during update if needed
       m_update(vt_paused || vt_fixed ? dt : dt * slowmo);
       const uint32_t u = trace_now() - p0;
       trace_span(TR_PREPARE, p0, 0, p0 + u);
@@ -461,7 +461,7 @@ static void frame_task(void *) {
     }
     if (bench_ring_req) bench_ring(), bench_ring_req = false;
     if (cfg.report_ms && (int32_t)(millis() - report_at) >= 0) {
-      // После сна часы прыгают вперёд: пропущенные строки не догонять (было бы по строке в кадр)
+      // After sleep, millis() jumps forward: don't catch up missed intervals (would log once per frame)
       report_at = (int32_t)(millis() - report_at) >= cfg.report_ms ? millis() + cfg.report_ms : report_at + cfg.report_ms;
       if (!report_ready) {
         report = stats, report_ready = true;
@@ -481,7 +481,7 @@ void hf_service_idle() {
   }
 }
 
-// ---------- Команды ----------
+// ---------- Commands ----------
 static void cmd_shot(const char *) {
   if (!shot_buf) shot_buf = (uint16_t *)heap_caps_malloc(ORIOLE_W * ORIOLE_H * 2, MALLOC_CAP_SPIRAM);
   if (!shot_buf) return;
@@ -492,7 +492,7 @@ static void cmd_shot(const char *) {
   if (shot_ready) hc_send_image(shot_buf, ORIOLE_W, ORIOLE_H);
 }
 
-// bench ring — одно кольцо (r 100, толщина 20) во внутреннюю пачку в разных вариантах: тактов на пиксель кольца
+// bench ring — one ring (r 100, thickness 20) into an internal-RAM band across variants: cycles per ring pixel
 static void bench_ring() {
   static uint16_t *tmp = (uint16_t *)heap_caps_malloc(ORIOLE_ROWS * ORIOLE_W * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const OrioleBand saved = hb;
@@ -532,13 +532,13 @@ static void bench_ring() {
 }
 
 static volatile bool bench_req;
-static void cmd_bench(const char *a) {  // весь кадр одним ядром, без вывода — сколько стоит рисование
-  if (!strcmp(a, "ring")) {  // в задаче кадров, между кадрами: её никто не перебивает
+static void cmd_bench(const char *a) {  // full frame on one core without display output — measures raw draw cost
+  if (!strcmp(a, "ring")) {  // run in frame task between frames so nothing preempts it
     bench_ring_req = true;
     return;
   }
   static uint16_t *dummy;
-  vt_paused = true;  // состояние не меняется, пока меряем
+  vt_paused = true;  // freeze state while benchmarking
   delay(40);
   const uint32_t t0 = trace_now();
   for (int k = 0; k < 5; k++) render_full(dummy, false);
@@ -562,9 +562,9 @@ bool oriole_display_is_on() {
   return disp_on;
 }
 
-// Кнопка BOOT — GPIO0 (нажата — 0): нажатие засчитывается, когда она нажата два кадра подряд после двух отпущенных
-// (дребезг контактов — короче кадра). Команда boot — то же нажатие из порта
-static bool boot_swallow;  // BOOT разбудила плату (oriole_power.cpp): это нажатие уже «засчитано»
+// BOOT button — GPIO0 (active low): a click registers after two consecutive pressed frames following two released
+// frames (contact bounce is shorter than a frame). The serial "boot" command simulates the same click
+static bool boot_swallow;  // BOOT woke the board (oriole_power.cpp): this press is already consumed
 
 void hf_swallow_boot() {
   boot_swallow = true;
@@ -590,7 +590,7 @@ bool oriole_begin(OrioleUpdate update, OrioleDraw draw, const OrioleConfig &c) {
   if (!hd_begin(cfg.bus_hz, cfg.buffers, cfg.brightness)) return hc_boot_done(), false;
   hc_stage(4);
   if (cfg.touch) ht_begin();
-  pinMode(0, INPUT_PULLUP);  // кнопка BOOT
+  pinMode(0, INPUT_PULLUP);  // BOOT button
   hc_stage(5);
   hc_boot_done();
   hu_begin();
@@ -603,7 +603,7 @@ bool oriole_begin(OrioleUpdate update, OrioleDraw draw, const OrioleConfig &c) {
   oriole_trace_name(TR_FINISH, "last band out", 'X');
   oriole_trace_name(TR_REC, "rec", 'X');
   oriole_trace_name(TR_STEP, "step", 'i');
-  oriole_trace_name(TR_CLOCK, "clock", 'i');  // перед update: через сколько мкс экран покажет кадр; 1 — вслед за проходом
+  oriole_trace_name(TR_CLOCK, "clock", 'i');  // before update: us until display shows frame; 1 = behind scan
   oriole_command("shot", cmd_shot);
   oriole_command("bench", cmd_bench);
   oriole_command("rec", cmd_rec);
@@ -639,7 +639,7 @@ void oriole_loop() {
             (unsigned long)s.late);
       else
         LOG("%s: idle (%.0f ticks/s), update %.2f ms\n", cfg.name, s.ticks / sec, s.update_us / 1000.0f / max((uint32_t)1, s.ticks));
-      if (hp_on && s.drawn) {  // мс на нарисованный кадр: ядро 1 / ядро 0
+      if (hp_on && s.drawn) {  // ms per drawn frame: core 1 / core 0
         static const char *const N[HP_PARTS] = {"text", "mask", "image", "rrect", "circle", "ring", "arc", "edge", "line", "clear", "-"};
         char line[280];
         int n = snprintf(line, sizeof(line), "%s prof ms/frame (core1/core0):", cfg.name);

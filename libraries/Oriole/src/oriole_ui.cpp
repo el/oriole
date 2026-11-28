@@ -1,36 +1,36 @@
-// Слой интерфейса Oriole: палец (настоящий и искусственный), точные пружины, элементы с учётом изменений, страницы.
+// Oriole UI layer: finger input (real and synthetic), exact springs, dirty-tracked items, pager.
 #include "oriole_internal.h"
 
 #pragma GCC optimize("O3", "fast-math")
 
-// ---------- Пружины ----------
+// ---------- Springs ----------
 OrioleSpringK oriole_spring(float response, float damping) {
   const float dt = 1.0f / 60, w = 2 * ORIOLE_PI / response, zw = damping * w, e = expf(-zw * dt);
   OrioleSpringK k;
-  if (damping < 0.999f) {  // с перелётом
+  if (damping < 0.999f) {  // underdamped (overshoot)
     const float wd = w * sqrtf(1 - damping * damping), c = cosf(wd * dt), s = sinf(wd * dt);
     k = {e * (c + zw / wd * s), e * s / wd, -e * w * w / wd * s, e * (c - zw / wd * s)};
-  } else {  // без перелёта (критическое затухание)
+  } else {  // no overshoot (critically damped)
     k = {e * (1 + w * dt), e * dt, -e * w * w * dt, e * (1 - w * dt)};
   }
   return k;
 }
 
 void oriole_spring_run(OrioleSpring &s, const OrioleSpringK &k, float dt) {
-  int n = (int)(dt * 60 + 0.5f);  // кадр задержался — несколько точных шагов
+  int n = (int)(dt * 60 + 0.5f);  // delayed frame: take multiple exact steps
   n = n < 1 ? 1 : n > 6 ? 6 : n;
   for (int i = 0; i < n; i++) {
     const float d = s.x - s.target, nd = k.m00 * d + k.m01 * s.v;
     s.v = k.m10 * d + k.m11 * s.v;
     s.x = s.target + nd;
   }
-  // У цели — точно в цель: иначе «почти 1» тянет за собой масштабирование и перерисовку без конца
+  // Snap to target when close: otherwise "almost 1" keeps triggering scaling and redraws indefinitely
   if (fabsf(s.x - s.target) < 0.0015f && fabsf(s.v) < 0.02f) s.x = s.target, s.v = 0;
 }
 
-// ---------- Кривые ----------
+// ---------- Easing curves ----------
 void oriole_ease_make(OrioleEase &e, float x1, float y1, float x2, float y2) {
-  for (int i = 0; i <= 64; i++) {  // для каждого t ищем параметр кривой u, где x(u) = t (делением пополам)
+  for (int i = 0; i <= 64; i++) {  // for each t, solve curve parameter u where x(u) = t via bisection
     const float t = i / 64.0f;
     float lo = 0, hi = 1, u = t;
     for (int k = 0; k < 30; k++) {
@@ -49,13 +49,13 @@ float oriole_rubber(float d, float k) {
   return d < 0 ? -r : r;
 }
 
-// ---------- Палец ----------
+// ---------- Finger ----------
 OrioleFinger oriole_finger;
 
 static volatile bool syn_req, syn_lin_req;
 static volatile float syn_arg[5];
 static struct {
-  bool on, lin;  // lin — с постоянной скоростью и отпускает на ходу (бросок), иначе — разгон и торможение
+  bool on, lin;  // lin: constant velocity and releases in motion (fling); otherwise ease-in-out
   float t, dur, x0, y0, x1, y1;
 } syn;
 static uint32_t syn_us;
@@ -67,11 +67,11 @@ static void syn_start(float x0, float y0, float x1, float y1, float dur, bool li
   oriole_wake_notify();
 }
 
-// Где палец: искусственный (по часам анимаций) или настоящий (по отчётам тача, скорость — по последним 60 мс)
+// Current finger position: synthetic (animation clock) or real (touch samples; velocity over last 60 ms)
 static bool finger_now(float *x, float *y, float *vx, float *vy) {
   if (syn_req) {
-    // Прошлый жест ещё идёт — сначала кадр «палец поднят», как у настоящего пальца: иначе новый жест — продолжение
-    // старого (палец перепрыгивает, а хозяин жеста — прежний)
+    // Previous gesture still running: emit a "finger up" frame first, like a real finger,
+    // otherwise the new gesture continues the old one (position jumps while gesture owner stays the same)
     if (syn.on) {
       syn.on = false;
       return false;
@@ -88,7 +88,7 @@ static bool finger_now(float *x, float *y, float *vx, float *vy) {
       syn.on = false;
       return false;
     }
-    const float u = syn.t / syn.dur, e = syn.lin ? u : u * u * (3 - 2 * u);  // ровно или с разгоном и торможением
+    const float u = syn.t / syn.dur, e = syn.lin ? u : u * u * (3 - 2 * u);  // linear or smoothstep
     *x = syn.x0 + (syn.x1 - syn.x0) * e, *y = syn.y0 + (syn.y1 - syn.y0) * e;
     const float de = syn.lin ? 1 / syn.dur : 6 * u * (1 - u) / syn.dur;
     *vx = (syn.x1 - syn.x0) * de, *vy = (syn.y1 - syn.y0) * de;
@@ -105,17 +105,17 @@ static bool finger_now(float *x, float *y, float *vx, float *vy) {
   } else {
     *vx = *vy = 0;
   }
-  // Где палец был в момент hf_finger_t — он на одном расстоянии до показа кадра (движок, oriole_frame.cpp). Отчёты тача
-  // идут ~100 раз в секунду не в такт экрану; раньше брали последний и дотягивали по скорости до «сейчас» (не больше
-  // 8 мс) — страница погоды под пальцем шла неровными шагами: 6 px ± 2,7. Теперь, как в Android: между двумя
-  // отчётами — по прямой, после последнего — дотянуть по скорости (не больше 8 мс): ± 0,5 px, палец на 9 мс позже
+  // Sample finger position at hf_finger_t — a fixed lead time before frame presentation (engine, oriole_frame.cpp).
+  // Touch reports arrive at ~100 Hz unsynced with display refresh; previously we took the latest sample and extrapolated
+  // by velocity to "now" (up to 8 ms), causing uneven drag steps on the weather page (6 px ± 2.7). Now, like Android:
+  // linearly interpolate between adjacent samples, or extrapolate past the latest by up to 8 ms (± 0.5 px, 9 ms lag)
   const uint32_t ft = hf_finger_t;
-  int j = 0;  // s[j] — первый отчёт не позже ft (или самый старый)
+  int j = 0;  // s[j]: first sample at or before ft (or oldest)
   while (j + 1 < n && (int32_t)(s[j].t_us - ft) > 0) j++;
   if (j == 0) {
     const float ahead = fminf((int32_t)(ft - s[0].t_us) / 1e6f, 0.008f);
     *x = s[0].x + *vx * ahead, *y = s[0].y + *vy * ahead;
-  } else if ((int32_t)(s[j].t_us - ft) > 0) {  // палец коснулся позже ft — первое касание как есть
+  } else if ((int32_t)(s[j].t_us - ft) > 0) {  // finger touched down after ft: use first touch as-is
     *x = s[j].x, *y = s[j].y;
   } else {
     const float u = (float)(int32_t)(ft - s[j].t_us) / (float)(int32_t)(s[j - 1].t_us - s[j].t_us);
@@ -127,7 +127,7 @@ static bool finger_now(float *x, float *y, float *vx, float *vy) {
 
 static volatile bool touch_on = true;
 static bool raw_was, touch_blocked;
-static bool swallow;  // касание разбудило плату (oriole_power.cpp): не нажатие, пока палец не отпустят
+static bool swallow;  // touch woke the board (oriole_power.cpp): ignore until finger is lifted
 
 void hu_swallow_touch() {
   swallow = true;
@@ -150,7 +150,7 @@ bool oriole_finger_blocked() {
 void oriole_finger_update() {
   OrioleFinger &f = oriole_finger;
   float x, y, vx, vy;
-  // Погашенный экран и выключенные касания (блокировка) пальца не видят; касание при выключенных — отметить
+  // Display off or touch disabled (locked) ignores finger input; flag touch attempts while disabled
   const bool raw = finger_now(&x, &y, &vx, &vy);
   if (!raw) swallow = false;
   const bool down = raw && !swallow && oriole_display_is_on() && touch_on;
@@ -192,15 +192,15 @@ static void finger_commands() {
   });
   oriole_command("drag", [](const char *a) {
     float x0, y0, x1, y1, ms = 280;
-    if (sscanf(a, "%f %f %f %f %f", &x0, &y0, &x1, &y1, &ms) < 4) return (void)Serial.println("drag X0 Y0 X1 Y1 [мс]");
+    if (sscanf(a, "%f %f %f %f %f", &x0, &y0, &x1, &y1, &ms) < 4) return (void)Serial.println("drag X0 Y0 X1 Y1 [ms]");
     syn_start(x0, y0, x1, y1, ms / 1000);
   });
-  // Бросок: палец идёт с постоянной скоростью и отпускает на ходу — как настоящий свайп (у drag к концу палец
-  // тормозит и отпускает почти без скорости). fling X Y СКОРОСТЬ_PX_С [ПУТЬ_PX] [up|down|left|right]
+  // Fling: finger moves at constant speed and releases in motion, like a real swipe (unlike drag, which decelerates
+  // and releases with near-zero velocity). fling X Y SPEED_PX_S [DIST_PX] [up|down|left|right]
   oriole_command("fling", [](const char *a) {
     float x = 233, y = 233, v = 1000, len = 120;
     char dir[8] = "down";
-    if (sscanf(a, "%f %f %f %f %7s", &x, &y, &v, &len, dir) < 3) return (void)Serial.println("fling X Y px/s [путь] [up|down|left|right]");
+    if (sscanf(a, "%f %f %f %f %7s", &x, &y, &v, &len, dir) < 3) return (void)Serial.println("fling X Y px/s [dist] [up|down|left|right]");
     const float dx = !strcmp(dir, "left") ? -len : !strcmp(dir, "right") ? len : 0;
     const float dy = !strcmp(dir, "up") ? -len : !strcmp(dir, "down") ? len : 0;
     syn_start(x, y, x + dx, y + dy, len / fmaxf(v, 1), true);
@@ -211,13 +211,13 @@ static void finger_commands() {
     if (strstr(a, "up")) y0 = edge ? 456 : 360, y1 = edge ? 200 : 110;
     else if (strstr(a, "down")) y0 = edge ? 10 : 110, y1 = edge ? 300 : 360;
     else if (strstr(a, "left")) x0 = edge ? 456 : 360, x1 = 110;
-    else if (strstr(a, "right")) x0 = edge ? 10 : 110, x1 = 360;  // от левого края — жест назад
+    else if (strstr(a, "right")) x0 = edge ? 10 : 110, x1 = 360;  // from left edge: back gesture
     else return (void)Serial.println("swipe up|down|left|right [edge]");
     syn_start(x0, y0, x1, y1, 0.28f);
   });
 }
 
-// ---------- Элементы ----------
+// ---------- Items ----------
 static inline uint32_t mix(uint32_t h, uint32_t v) {
   return (h ^ v) * 16777619u;
 }
@@ -250,7 +250,7 @@ static void bounds(const OrioleItem &it, float b[4]) {
     case HI_RING:
       hw = hh = (it.r + it.w / 2) * s + 1;
       break;
-    case HI_EDGE:  // от верха кнопки до низа круга, по ширине — верх
+    case HI_EDGE:  // from button top to circle bottom; width at top
       b[0] = it.x - it.w * s / 2 - 1, b[1] = it.y + (it.r - it.h) * s - 1;
       b[2] = it.x + it.w * s / 2 + 1, b[3] = it.y + it.r * s + 1;
       return;
@@ -260,7 +260,7 @@ static void bounds(const OrioleItem &it, float b[4]) {
       b[3] = fmaxf(it.y, it.h) + e;
       return;
     }
-    case HI_ARC: {  // средняя линия дуги (концы и точки 12, 3, 6, 9 часов внутри неё) + половина толщины
+    case HI_ARC: {  // arc centerline (endpoints plus 12, 3, 6, 9 o'clock if inside) + half thickness
       const float r = it.r * s, e = it.w * s / 2 + 1;
       float x0 = fminf(sinf(it.a0), sinf(it.a1)), x1 = fmaxf(sinf(it.a0), sinf(it.a1));
       float y0 = fminf(-cosf(it.a0), -cosf(it.a1)), y1 = fmaxf(-cosf(it.a0), -cosf(it.a1));
@@ -290,18 +290,18 @@ void oriole_item_commit(OrioleItem &it) {
     h = mix(h, qf(it.a0, 4096)), h = mix(h, qf(it.a1, 4096)), h = mix(h, it.on_black);
     h = mix(h, (uint32_t)(uintptr_t)it.on);
     h = mix(h, (uint32_t)(uintptr_t)it.font), h = mix(h, (uint32_t)(uintptr_t)it.mask);
-    // Маска, сделанная на ходу (oriole_text_arc): новая — новые пиксели по новому адресу
+    // Dynamically generated mask (oriole_text_arc): new mask has new pixels at a new address
     if (it.mask) h = mix(h, (uint32_t)(uintptr_t)it.mask->bits), h = mix(h, it.mask->w), h = mix(h, it.mask->h);
     h = mix(h, (uint32_t)(uintptr_t)it.image);
     if (it.text)
       for (const char *p = it.text; *p; p++) h = mix(h, (uint8_t)*p);
   }
-  if (vis == it.shown && (!vis || h == it.hash)) return;  // ничего не изменилось — ничего не рисуем
-  if (it.shown) oriole_damage_f(it.b[0], it.b[1], it.b[2], it.b[3]);  // старое место
+  if (vis == it.shown && (!vis || h == it.hash)) return;  // unchanged: nothing to redraw
+  if (it.shown) oriole_damage_f(it.b[0], it.b[1], it.b[2], it.b[3]);  // old bounds
   it.shown = vis, it.hash = h;
   if (!vis) return;
   bounds(it, it.b);
-  oriole_damage_f(it.b[0], it.b[1], it.b[2], it.b[3]);  // новое место
+  oriole_damage_f(it.b[0], it.b[1], it.b[2], it.b[3]);  // new bounds
 }
 
 volatile bool hp_on;
@@ -309,7 +309,7 @@ uint32_t hp_cyc[2][HP_PARTS];
 
 const OrioleItem oriole_black{};
 
-// Сплошной цвет под текстом или маской (it.on), −1 — не сплошной: смешивать
+// Solid background color under text or mask (it.on); -1 if non-solid (must blend)
 static int32_t under(const OrioleItem &it) {
   const OrioleItem *o = it.on;
   if (!o || (it.kind != HI_TEXT && it.kind != HI_MASK)) return -1;
@@ -330,7 +330,7 @@ void oriole_item_draw(const OrioleItem &it) {
 
 static void item_draw(const OrioleItem &it, int32_t bg) {
   const float s = it.scale;
-  if (it.on_black && it.alpha < 0.999f) {  // на чёрном: тусклый цвет вместо смешивания
+  if (it.on_black && it.alpha < 0.999f) {  // on black: dim the color instead of alpha blending
     OrioleItem d = it;
     const int k = (int)(it.alpha * 256 + 0.5f);
     d.color = oriole_dim(it.color, k), d.color2 = oriole_dim(it.color2, k), d.alpha = 1, d.on_black = false;
@@ -370,7 +370,7 @@ static void item_draw(const OrioleItem &it, int32_t bg) {
   }
 }
 
-// ---------- Страницы ----------
+// ---------- Pager ----------
 static OrioleSpringK K_PAGER;
 
 void oriole_pager_begin(OriolePager &p, int count) {
@@ -387,15 +387,15 @@ void oriole_pager_go(OriolePager &p, int page) {
 
 void oriole_pager_update(OriolePager &p, float dt, bool enabled) {
   OrioleFinger &f = oriole_finger;
-  // Горизонтальный жест не от верхнего и нижнего края — наш: страницы едут за пальцем (у крайних — с «резинкой»)
+  // Horizontal drag not starting from top/bottom edge: pages follow finger (with rubber-banding at ends)
   if (enabled && f.down && f.dragging && f.horiz && f.edge != ORIOLE_EDGE_TOP && f.edge != ORIOLE_EDGE_BOTTOM &&
       oriole_finger_claim(&p)) {
     p.drag = true;
     float o = p.page - (f.x - f.x0) / ORIOLE_W;
-    if (o < 0) o = -0.25f * (1 - 1 / (1 - o * 2));  // резинка: чем дальше, тем туже
+    if (o < 0) o = -0.25f * (1 - 1 / (1 - o * 2));  // rubber-band: stiffer the further pulled
     if (o > p.count - 1) o = p.count - 1 + 0.25f * (1 - 1 / (1 + (o - p.count + 1) * 2));
     p.off.x = o, p.off.target = o, p.off.v = -f.vx / ORIOLE_W;
-  } else if (p.drag) {  // отпустили: дальше по скорости или если ушли больше чем на треть
+  } else if (p.drag) {  // released: advance by velocity or if dragged past a third
     p.drag = false;
     const float moved = p.off.x - p.page, v = p.off.v;
     int to = p.page;
@@ -404,7 +404,7 @@ void oriole_pager_update(OriolePager &p, float dt, bool enabled) {
     oriole_pager_go(p, to);
   }
   if (!p.drag) oriole_spring_run(p.off, K_PAGER, dt);
-  // Точки: текущая — белая и чуть больше, остальные — серые; между страницами — плавно
+  // Page dots: active is white and slightly larger, others gray; smoothly interpolated between pages
   const float gap = 14, x0 = 233 - (p.count - 1) * gap / 2;
   for (int i = 0; i < p.count; i++) {
     OrioleItem &d = p.dots[i];
@@ -421,7 +421,7 @@ void oriole_pager_draw(const OriolePager &p) {
 }
 
 void hu_begin() {
-  K_PAGER = oriole_spring(0.1405f, 1.0f);  // доводка страниц (Horologist, жёсткость 2000)
+  K_PAGER = oriole_spring(0.1405f, 1.0f);  // page settle spring (Horologist, stiffness 2000)
   finger_commands();
-  oriole_trace_name(TR_FINGER, "finger", 'i');  // настоящий палец в кадре: время — момент, x × 64, y (trace.py сверяет)
+  oriole_trace_name(TR_FINGER, "finger", 'i');  // real finger per frame: timestamp, x * 64, y (verified by trace.py)
 }

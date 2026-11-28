@@ -1,15 +1,15 @@
-// Звук для Oriole: динамик через кодек ES8311 (I2C 0x18 — на шине тача) и усилитель (GPIO46); микрофоны — через
-// АЦП ES7210 (I2C 0x40) на той же шине I2S.
+// Audio for Oriole: speaker via ES8311 codec (I2C 0x18 — on the touch bus) and amplifier (GPIO46); microphones via
+// ES7210 ADC (I2C 0x40) on the same I2S bus.
 //
-// I2S (драйвер ESP-IDF i2s_std): ESP32 ведёт шину — MCLK = 256·fs на GPIO16, BCLK 9, LRCK 45, данные 8; 16 бит,
-// стерео (в оба канала — одно и то же: динамик один). Кодек — ведомый, тактируется от MCLK. Регистры ES8311 — из
-// драйвера Espressif (es8311.c, Apache-2.0; он же в lib/AmoledAudio): сброс, тактирование для MCLK = 256·fs
-// (одинаковое для 16 000…48 000 Гц), формат 16 бит, питание ЦАП и выхода, громкость — регистр 0x32.
+// I2S (ESP-IDF i2s_std driver): ESP32 is bus master — MCLK = 256·fs on GPIO16, BCLK 9, LRCK 45, data 8; 16-bit,
+// stereo (same sample in both channels: single speaker). The codec is slave, clocked from MCLK. ES8311 registers are
+// from Espressif's driver (es8311.c, Apache-2.0; same as in lib/AmoledAudio): reset, clocking for MCLK = 256·fs
+// (identical for 16,000..48,000 Hz), 16-bit format, DAC and output power, volume in register 0x32.
 //
-// Звук даёт скетч: задача звука (ядро 0) зовёт fill(buf, n) — n отсчётов моно; вернул меньше n — дальше тишина.
-// Пока тишина дольше 150 мс — усилитель выключен (динамик не шипит), задача спит, а DMA сам шлёт нули. Буфер DMA —
-// 6 × 256 кадров (~70 мс при 22 050 Гц): запись во флеш (настройки) на миг останавливает задачи из флеша, звук
-// за это время доигрывает из буфера.
+// Audio is supplied by the sketch: the audio task (core 0) calls fill(buf, n) for n mono samples; returning fewer than
+// n pads with silence. After 150 ms of silence, the amplifier is turned off (no speaker hiss), the task sleeps, and DMA
+// sends zeros. DMA buffer is 6 × 256 frames (~70 ms at 22,050 Hz): flash writes (settings) briefly stall flash-resident
+// tasks while audio keeps playing from the buffer.
 //
 // Microphones: the ES7210 sits on the same I2S bus as the ES8311 (MCLK, BCLK and LRCK shared, its data on GPIO10), so
 // the channel is full duplex — one I2S controller, a TX and an RX channel created together, one sample rate for both.
@@ -82,7 +82,7 @@ static uint8_t es_r(uint8_t r) {
   return v;
 }
 
-static uint8_t vol_reg(int v) {  // 0..100 → регистр 0x32 (как es8311_voice_volume_set: 0 — тишина, 100 — +32 дБ)
+static uint8_t vol_reg(int v) {  // 0..100 → reg 0x32 (same as es8311_voice_volume_set: 0 = mute, 100 = +32 dB)
   return v <= 0 ? 0 : (uint8_t)(v * 256 / 100 - 1);
 }
 
@@ -113,7 +113,7 @@ static void es_resume() {  // restore I2S clocks, then wake ES8311 DAC & analog
 static void audio_task(void *) {
   static int16_t mono[FRAMES], st[FRAMES * 2];
   bool pa = false, codec = false;
-  int silent = 1 << 28;  // отсчётов тишины подряд
+  int silent = 1 << 28;  // consecutive silent samples
   for (;;) {
     if (vol_dirty && codec) vol_dirty = false, es_w(0x32, vol_reg(volume));
     const int n = fill_cb ? fill_cb(mono, FRAMES) : 0;
@@ -125,7 +125,7 @@ static void audio_task(void *) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(oriole_asleep() ? 2000 : 250));
         continue;
       }
-      if (!pa) {  // тихо 150..1000 мс: ждём перед выключением кодека
+      if (!pa) {  // silent for 150..1000 ms: wait before suspending the codec
         if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20))) silent += rate / 50;
         continue;
       }
@@ -151,7 +151,7 @@ bool oriole_audio_begin(OrioleAudioFill fill, int sample_rate) {
   i2s_mx = xSemaphoreCreateMutex();
   gpio_set_direction((gpio_num_t)ORIOLE_PIN_PA, GPIO_MODE_OUTPUT);
   gpio_set_level((gpio_num_t)ORIOLE_PIN_PA, 0);
-  // I2S: сначала такты (кодеку нужен MCLK, чтобы принять настройки)
+  // I2S: clocks first (the codec needs MCLK to accept configuration)
   i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   cc.dma_desc_num = 6, cc.dma_frame_num = FRAMES, cc.auto_clear = true;
   if (i2s_new_channel(&cc, &tx, &rx) != ESP_OK) return LOG("audio: I2S FAILED\n"), tx = rx = nullptr, false;
@@ -168,19 +168,19 @@ bool oriole_audio_begin(OrioleAudioFill fill, int sample_rate) {
   const i2s_event_callbacks_t cb = {nullptr, nullptr, nullptr, on_underrun};
   i2s_channel_register_event_callback(tx, &cb, nullptr);
   i2s_tx_acquire(1);
-  // ES8311: сброс и включение, MCLK с вывода, все такты; делители для MCLK = 256·fs (pre_div 1, ×1, adc/dac div 1,
-  // одинарная скорость, LRCK = MCLK/256, BCLK = MCLK/4, OSR 0x10)
+  // ES8311: reset and power on, MCLK from pin, all clocks on; dividers for MCLK = 256·fs (pre_div 1, ×1, adc/dac div 1,
+  // single speed, LRCK = MCLK/256, BCLK = MCLK/4, OSR 0x10)
   es_w(0x00, 0x1F), es_w(0x00, 0x00), es_w(0x00, 0x80);
   es_w(0x01, 0x3F);
-  es_w(0x06, es_r(0x06) & ~0x20);                // BCLK не инвертирован
+  es_w(0x06, es_r(0x06) & ~0x20);                // BCLK not inverted
   es_w(0x02, es_r(0x02) & 0x07);                 // pre_div 1, pre_multi ×1
   es_w(0x03, 0x10), es_w(0x04, 0x10), es_w(0x05, 0x00);
   es_w(0x06, (es_r(0x06) & 0xE0) | 0x03);        // BCLK = MCLK / 4
   es_w(0x07, es_r(0x07) & 0xC0), es_w(0x08, 0xFF);  // LRCK = MCLK / 256
-  es_w(0x00, es_r(0x00) & 0xBF);                 // ведомый
-  es_w(0x09, 0x0C), es_w(0x0A, 0x0C);            // 16 бит на входе и выходе
-  es_w(0x0D, 0x01), es_w(0x0E, 0x02), es_w(0x12, 0x00), es_w(0x13, 0x10);  // питание: аналог, ЦАП, выход
-  es_w(0x1C, 0x6A), es_w(0x37, 0x08);            // без эквалайзеров
+  es_w(0x00, es_r(0x00) & 0xBF);                 // slave
+  es_w(0x09, 0x0C), es_w(0x0A, 0x0C);            // 16-bit input and output
+  es_w(0x0D, 0x01), es_w(0x0E, 0x02), es_w(0x12, 0x00), es_w(0x13, 0x10);  // power: analog, DAC, output
+  es_w(0x1C, 0x6A), es_w(0x37, 0x08);            // no equalizers
   es_w(0x32, vol_reg(volume));
   es_suspend();  // stay in standby until sound is actually played
   xTaskCreatePinnedToCore(audio_task, "oriole_audio", 3072, nullptr, 5, &audio_task_h, 0);

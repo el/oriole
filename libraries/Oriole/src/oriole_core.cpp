@@ -1,14 +1,13 @@
-// Ядро Oriole: журнал, команды из порта, трасса событий (бортовой самописец), команда sys, отправка картинок.
-// Трасса и выдача данных — в тех же форматах, что у AmoledBoard: их читают tools/trace.py, record.py, screenshot.py.
+// Oriole core: logging, serial commands, event trace (flight recorder), sys command, image transfer.
+// Trace and data dumps use the same formats as AmoledBoard: read by tools/trace.py, record.py, screenshot.py.
 //
-// Устройство трассы:
-//   * у каждого ядра свой маленький буфер во внутренней памяти (256 событий). Пишут в него задачи и прерывания
-//     этого ядра: на время записи прерывания своего ядра выключены (несколько тактов), поэтому без блокировок.
-//     Внутренняя память — потому что прерывания (TE, DMA) работают и тогда, когда кэш выключен (запись во флеш),
-//     а PSRAM без кэша не читается;
-//   * oriole_trace_pump() переносит новые события в большой кольцевой буфер в PSRAM (64 тыс. событий, ~10 с):
-//     движок — раз в кадр, oriole_loop — каждый проход;
-//   * trace dump выдаёт большой буфер в порт: заголовок с именами событий и команд, события, контрольная сумма.
+// Trace architecture:
+//   * each core has its own small buffer in internal RAM (256 events). Tasks and ISRs on that core write to it with
+//     local interrupts disabled (a few cycles), so no locks are needed. Internal RAM is required because ISRs (TE, DMA)
+//     still run when cache is disabled (during flash writes), when PSRAM cannot be read;
+//   * oriole_trace_pump() copies new events into a large ring buffer in PSRAM (64K events, ~10 s):
+//     called by the frame engine once per frame, and by oriole_loop every iteration;
+//   * trace dump sends the large buffer over serial: header with event and command names, events, checksum.
 #include "oriole_internal.h"
 
 #include <esp_log.h>
@@ -18,11 +17,10 @@
 
 volatile bool oriole_quiet = false;
 
-// ---------- Шаги запуска и безопасный режим ----------
-// Шаг запуска пишется в память RTC, которая переживает перезагрузку (но не выключение). Плата упала два раза
-// подряд — запускаемся без экрана и тача: порт жив, журнал говорит, на каком шаге было падение, прошивка
-// заливается обычным способом. Иначе цикл «упала — перезагрузилась» за минуту вешает USB так, что плату
-// спасает только выключение кнопкой.
+// ---------- Boot stages and safe mode ----------
+// Boot stage is stored in RTC memory, which survives resets (but not power-off). If the board crashes twice in a row,
+// it boots without display or touch: serial stays alive, the log reports which stage crashed, and firmware can be
+// flashed normally. Otherwise a crash-reboot loop hangs USB within a minute, requiring a hardware power-off.
 #define RTC_MAGIC 0x48414C4Fu  // "ORIOLE"
 RTC_NOINIT_ATTR static uint32_t rtc_magic, rtc_stage, rtc_crashes;
 static const char *const STAGES[] = {"core", "display bus", "display panel", "display dma", "touch", "tasks",
@@ -30,8 +28,8 @@ static const char *const STAGES[] = {"core", "display bus", "display panel", "di
 static uint32_t boot_ms;
 static bool safe;
 
-// Пока идёт запуск, задачу setup() сторожит сторожевой таймер ESP-IDF (5 с): шаг завис — плата падает с
-// разбором (бэктрейс в порт) и перезагружается, а шаг остаётся в памяти RTC
+// During boot, setup() is guarded by the ESP-IDF task watchdog (5 s): if a stage hangs, the board panics with a
+// backtrace over serial and reboots, preserving the stage in RTC memory
 static bool watched;
 
 void hc_stage(int s) {
@@ -39,7 +37,7 @@ void hc_stage(int s) {
   if (watched) esp_task_wdt_reset();
 }
 
-void hc_boot_done() {  // запуск кончился (или не удался): дальше setup() не сторожим
+void hc_boot_done() {  // boot finished (or failed): stop watching setup()
   if (watched) esp_task_wdt_delete(nullptr), watched = false;
 }
 
@@ -47,9 +45,9 @@ bool hc_safe_mode() {
   return safe;
 }
 
-// ---------- Порт ----------
-// Если USB подключён, но порт никто не читает, запись ждёт до 2 с на строку — поэтому пишем без ожидания (лишнее
-// отбрасывается, журнал хранит всё), а ждём только при выдаче данных, когда нас точно читают
+// ---------- Serial port ----------
+// When USB is connected with no reader, writes block up to 2 s per line — so write non-blocking by default (excess is
+// dropped, log ring keeps everything) and only wait when dumping data to an active reader
 static void serial_wait(bool wait) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
   Serial.setTxTimeoutMs(wait ? 100 : 0);
@@ -69,7 +67,7 @@ void oriole_serial_binary(bool on) {
   oriole_quiet = false;
 }
 
-// ---------- Журнал: печать в порт и последние 8 КБ строк в PSRAM (команда log) ----------
+// ---------- Log: serial output and last 8 KB ring buffer in PSRAM (log command) ----------
 #define LOG_SIZE 8192
 static char *log_ring;
 static size_t log_pos;
@@ -120,7 +118,7 @@ static void print_log(const char *) {
   free(copy);
 }
 
-// ---------- Картинка в порт (для shot): формат tools/screenshot.py ----------
+// ---------- Image dump over serial (for shot): tools/screenshot.py format ----------
 void hc_send_image(const uint16_t *px, int w, int h) {
   uint32_t sum = 0;
   for (size_t i = 0; i < (size_t)w * h; i++) sum += px[i];
@@ -135,7 +133,7 @@ void hc_send_image(const uint16_t *px, int w, int h) {
   oriole_serial_binary(false);
 }
 
-// ---------- Команды ----------
+// ---------- Commands ----------
 struct Command {
   const char *name;
   void (*fn)(const char *args);
@@ -170,7 +168,7 @@ static void run_command(char *line) {
       trace_span(TR_CMD, t0, i);
       return;
     }
-  Serial.printf("unknown command: %s (help — список)\n", line);
+  Serial.printf("unknown command: %s (help — list)\n", line);
 }
 
 static void hc_trace_tick();
@@ -190,7 +188,7 @@ void hc_loop() {
     run_command(line);
   }
   hc_trace_tick();
-  if (!safe && rtc_stage != 7 && millis() - boot_ms > 5000) rtc_stage = 7, rtc_crashes = 0;  // 5 с без падений
+  if (!safe && rtc_stage != 7 && millis() - boot_ms > 5000) rtc_stage = 7, rtc_crashes = 0;  // 5 s without crashes
 }
 
 void hc_begin(const char *name) {
@@ -225,16 +223,16 @@ void hc_begin(const char *name) {
   hc_trace_setup();
 }
 
-// ---------- Трасса ----------
+// ---------- Trace ----------
 volatile bool oriole_trace_on = false;
 
 struct TraceRec {
-  uint32_t t;  // мкс (esp_timer)
-  uint16_t a;  // длительность, мкс (отрезок) или значение
-  uint16_t m;  // вид (6 бит) | ядро << 6 | b << 7 (b — 9 бит)
+  uint32_t t;  // us (esp_timer)
+  uint16_t a;  // duration in us (span) or value
+  uint16_t m;  // kind (6 bits) | core << 6 | b << 7 (b is 9 bits)
 };
 
-#define HOT_N 256  // степень двойки
+#define HOT_N 256  // power of two
 #define ARCH_N 65536
 struct HotRing {
   volatile uint32_t head, tail, dropped;
@@ -242,14 +240,14 @@ struct HotRing {
 };
 static DRAM_ATTR HotRing hot[2];
 static TraceRec *arch;  // PSRAM
-static uint32_t arch_n;  // сколько всего перенесено (индекс — arch_n % ARCH_N)
+static uint32_t arch_n;  // total events transferred (index is arch_n % ARCH_N)
 static volatile uint8_t pump_lock;
 
 static const char *tr_names[64];
 static char tr_kinds[64];
 
 void IRAM_ATTR oriole_trace_put(uint8_t ev, uint32_t t, uint16_t a, uint16_t b) {
-  const uint32_t irq = portSET_INTERRUPT_MASK_FROM_ISR();  // своё ядро не переключится и не прервётся
+  const uint32_t irq = portSET_INTERRUPT_MASK_FROM_ISR();  // local core cannot be preempted or interrupted
   const int c = xPortGetCoreID();
   HotRing &r = hot[c];
   const uint32_t h = r.head;
@@ -281,7 +279,7 @@ static void pump_locked() {
 }
 
 void oriole_trace_pump() {
-  if (!arch || !pump_take()) return;  // переносит другая задача — она и перенесёт
+  if (!arch || !pump_take()) return;  // another task is pumping — let it handle it
   pump_locked();
   pump_give();
 }
@@ -302,7 +300,7 @@ static void trace_enable(bool on) {
     LOG("trace: no memory\n");
     return;
   }
-  if (on) {  // запись с начала
+  if (on) {  // record from scratch
     oriole_trace_on = false;
     while (!pump_take()) delay(1);
     for (int c = 0; c < 2; c++) hot[c].tail = hot[c].head, hot[c].dropped = 0;
@@ -312,7 +310,7 @@ static void trace_enable(bool on) {
   oriole_trace_on = on;
 }
 
-// ---------- Счётчики: память, загрузка ядер, температура ----------
+// ---------- Counters: memory, core load, temperature ----------
 static void sample_counters() {
   static uint32_t heap_at, load_at, temp_at, idle_prev[2], load_t_prev;
   const uint32_t now = millis();
@@ -322,7 +320,7 @@ static void sample_counters() {
     trace_count(TR_HEAP_BLOCK, heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
     trace_count(TR_PSRAM, heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
   }
-  if (now - load_at >= 250) {  // время задачи простоя каждого ядра (мкс) против прошедшего
+  if (now - load_at >= 250) {  // idle task runtime per core (us) vs elapsed time
     load_at = now;
     const uint32_t t = (uint32_t)esp_timer_get_time();
     for (int c = 0; c < 2; c++) {
@@ -341,14 +339,14 @@ static void sample_counters() {
   }
 }
 
-// oriole_loop: перенести события и снять счётчики
+// oriole_loop: pump events and sample counters
 static void hc_trace_tick() {
   if (!oriole_trace_on) return;
   oriole_trace_pump();
   sample_counters();
 }
 
-// ---------- Выдача в порт ----------
+// ---------- Serial dump ----------
 
 static void trace_dump() {
   if (!arch) {
@@ -358,11 +356,11 @@ static void trace_dump() {
   }
   const bool was_on = oriole_trace_on;
   oriole_trace_on = false;
-  delay(2);  // запись, начатая до выключения, успевает закончиться
+  delay(2);  // let any in-flight write started before disabling finish
   while (!pump_take()) delay(1);
   pump_locked();
   const uint32_t n = min<uint32_t>(arch_n, ARCH_N), first = arch_n - n;
-  const uint32_t dropped = hot[0].dropped + hot[1].dropped;  // буфер ядра переполнился до переноса
+  const uint32_t dropped = hot[0].dropped + hot[1].dropped;  // per-core buffer overflowed before pumping
   uint32_t sum = 0;
   for (uint32_t i = 0; i < n; i++) {
     const TraceRec &r = arch[(first + i) & (ARCH_N - 1)];
@@ -380,7 +378,7 @@ static void trace_dump() {
   Serial.print("CMDS");
   for (int i = 0; i < nc; i++) Serial.printf(" %s", cmds[i]);
   Serial.println();
-  // Кольцо — двумя кусками (от первого события до конца буфера и с начала)
+  // Ring buffer in two chunks (from first event to end of buffer, then from start)
   const uint32_t s0 = first & (ARCH_N - 1), n0 = min<uint32_t>(n, ARCH_N - s0);
   const uint8_t *parts[2] = {(const uint8_t *)(arch + s0), (const uint8_t *)arch};
   const size_t lens[2] = {n0 * sizeof(TraceRec), (n - n0) * sizeof(TraceRec)};
@@ -392,8 +390,8 @@ static void trace_dump() {
   oriole_trace_on = was_on;
 }
 
-// Сколько стоит запись события: выключенной трассы и включённой, и сколько — само время esp_timer.
-// Каждый замер — лучший из 50 повторов по 20 вызовов: команда идёт в loop(), её перебивают кадры и прерывания
+// Event recording cost: trace off vs on, plus esp_timer read cost.
+// Each measurement is the minimum of 50 runs of 20 calls: runs in loop(), preempted by frames and ISRs
 static uint32_t bench_min(int what) {
   uint32_t best = UINT32_MAX;
   for (int k = 0; k < 50; k++) {
@@ -417,12 +415,12 @@ static void trace_bench() {
   oriole_trace_on = true;
   const uint32_t c_on = bench_min(1);
   trace_enable(false);
-  if (was_on) trace_enable(true);  // замер испортил запись — начать заново
+  if (was_on) trace_enable(true);  // benchmark polluted the trace — restart fresh
   LOG("trace bench: event %lu cycles = %.2f us (time %lu, off %lu)\n", (unsigned long)c_on, c_on / 240.0f,
       (unsigned long)c_time, (unsigned long)c_off);
 }
 
-// ---------- sys: задачи, память, температура, питание ----------
+// ---------- sys: tasks, memory, temperature, power ----------
 static const char *reset_name(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON: return "power on";
@@ -439,7 +437,7 @@ static const char *reset_name(esp_reset_reason_t r) {
 }
 
 static void cmd_sys(const char *) {
-  // Загрузка задач — с прошлого вызова sys (первый раз — с включения)
+  // Task CPU load since the previous sys call (first call: since boot)
   static struct {
     TaskHandle_t h;
     uint32_t run;
@@ -451,7 +449,7 @@ static void cmd_sys(const char *) {
   const int n = uxTaskGetSystemState(st, 40, &total);
   const uint32_t dt = total - prev_total;
 
-  oriole_serial_binary(true);  // ответ длинный — пусть порт подождёт, журнал не вклинивается
+  oriole_serial_binary(true);  // long output — let serial wait and keep log lines from interleaving
   Serial.printf("sys: up %.1f s, cpu %lu MHz, reset: %s\n", millis() / 1000.0f, (unsigned long)getCpuFrequencyMhz(),
                 reset_name(esp_reset_reason()));
   Serial.printf("memory: internal free %u KB (largest %u KB, lowest ever %u KB), dma %u KB, psram free %u KB of %u\n",

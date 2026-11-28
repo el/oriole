@@ -1,22 +1,22 @@
-"""Ресурсы для библиотеки Oriole: шрифты, одноцветные значки и цветные картинки — в форматы Oriole, пиксель в пиксель.
+"""Assets generator for the Oriole library: fonts, monochrome icons, and color images -> Oriole formats, pixel-exact.
 
-Использование (из корня репозитория):
+Usage (from repo root):
   $PY tools/oriole_assets.py experiments/OrioleFirst
-Читает <скетч>/assets/oriole.conf, пишет <скетч>/src/oriole_assets.h и .cpp. Превью — build/oriole_assets/<скетч>/.
+Reads <sketch>/assets/oriole.conf, writes <sketch>/src/oriole_assets.h and .cpp. Previews -> build/oriole_assets/<sketch>/.
 
-oriole.conf — по строке на ресурс (# — комментарий; пути шрифтов — от tools/fonts, картинок — от папки скетча):
-  font  ИМЯ  ФАЙЛ.ttf  РАЗМЕР_PX  НАБОР…       # набор: digits latin cyrillic punct, "свои буквы" или коды 0xF004
-                                              # (значки Font Awesome шрифтом: ставятся по строке, как буквы)
-                                              # переменный шрифт: @wght=500,ROND=100 — оси (opsz по умолчанию = кегль)
-  icon  ИМЯ  ФАЙЛ.ttf  РАЗМЕР_PX  0xКОД         # значок из шрифта (Font Awesome) → маска, красится при рисовании
-  mask  ИМЯ  ФАЙЛ.png  [ШИРИНА]                 # одноцветный значок из картинки (берётся прозрачность)
-  image ИМЯ  ФАЙЛ.png  [ШИРИНА]                 # цветная картинка
+oriole.conf — one line per asset (# — comment; font paths relative to tools/fonts, image paths relative to sketch dir):
+  font  NAME  FILE.ttf  SIZE_PX  SET...        # set: digits latin cyrillic punct, "custom chars", or 0xF004 codes
+                                               # (Font Awesome icons as a font: placed inline like text glyphs)
+                                               # variable font: @wght=500,ROND=100 — axes (opsz defaults to size)
+  icon  NAME  FILE.ttf  SIZE_PX  0xCODE        # glyph from font (Font Awesome) -> mask, tinted when drawn
+  mask  NAME  FILE.png  [WIDTH]                # monochrome icon from image (uses alpha channel)
+  image NAME  FILE.png  [WIDTH]                # color image
 
-Почему так (а не SVG на плате): разбирать кривые и сглаживать их в каждом кадре дорого. На Mac FreeType и Pillow
-рисуют букву или значок ровно нужного размера со сглаживанием; на плате остаётся скопировать готовые пиксели.
-Форматы (lib/Oriole/src/Oriole.h):
-  маска (буква, значок) — 4 бита на пиксель, строка (w+1)/2 байт; у строки — первый и последний непустой столбец;
-  картинка — цвет × прозрачность в RGB565 (порядок дисплея) + та же 4-битная прозрачность.
+Why pre-rendered (instead of SVG on device): parsing curves and anti-aliasing every frame is expensive. On the host,
+FreeType and Pillow render each glyph or icon at the exact target size with anti-aliasing; the board only blits pixels.
+Formats (libraries/Oriole/src/Oriole.h):
+  mask (glyph, icon) — 4 bits per pixel, (w+1)/2 bytes per row; each row stores first and last non-empty column;
+  image — premultiplied color x alpha in RGB565 (display byte order) + the same 4-bit alpha.
 """
 import os
 import re
@@ -39,12 +39,12 @@ SETS = {
 
 
 def q4(a):
-    """0..255 → 0..15 с округлением."""
+    """0..255 -> 0..15 with rounding."""
     return np.clip((a.astype(np.int32) * 15 + 127) // 255, 0, 15).astype(np.uint8)
 
 
 def pack4(a4):
-    """Строки по (w+1)/2 байт, левый пиксель — старшие 4 бита; и ext: первый/последний непустой столбец строки."""
+    """Rows of (w+1)/2 bytes, left pixel in high 4 bits; plus ext: first/last non-empty column per row."""
     h, w = a4.shape
     pad = np.zeros((h, w + (w & 1)), np.uint8)
     pad[:, :w] = a4
@@ -65,7 +65,7 @@ def render_glyph(font, ch):
 
 
 def trim(a):
-    """Обрезать пустые края маски: (маска, сдвиг x, сдвиг y)."""
+    """Crop empty mask margins: (mask, x offset, y offset)."""
     ys, xs = np.nonzero(a)
     if not len(ys):
         return np.zeros((1, 1), np.uint8), 0, 0
@@ -83,7 +83,7 @@ class Out:
         self.c.append(f"static const {ctype} {name}[] = {{\n" + "\n".join(lines) + "\n};")
 
 
-# Шрифты не хранятся в git (tools/fonts/ — в .gitignore): нет файла — скачать из первоисточника (все — лицензия OFL)
+# Fonts are not tracked in git (tools/fonts/ is in .gitignore): download from upstream if missing (all OFL)
 GSF = "https://raw.githubusercontent.com/google/fonts/main/ofl/googlesansflex/"
 KNOWN_FONTS = {
     "GoogleSansFlex.ttf": GSF + "GoogleSansFlex%5BROND%2Copsz%2Cslnt%2Cwdth%2Cwght%5D.ttf",
@@ -98,7 +98,7 @@ def font_path(name):
     path = os.path.join(FONTS, name)
     if not os.path.exists(path) and name in KNOWN_FONTS:
         os.makedirs(FONTS, exist_ok=True)
-        print(f"  скачиваю {name}")
+        print(f"  downloading {name}")
         urllib.request.urlretrieve(KNOWN_FONTS[name], path)
         if name == "GoogleSansFlex.ttf":
             urllib.request.urlretrieve(KNOWN_FONTS["GoogleSansFlex-OFL.txt"], os.path.join(FONTS, "GoogleSansFlex-OFL.txt"))
@@ -109,7 +109,7 @@ AXES = {"opsz": "Optical Size", "wdth": "Width", "wght": "Weight", "ROND": "Roun
 
 
 def set_axes(font, size, spec):
-    """Переменный шрифт (Google Sans Flex): оси из строки "wght=500,ROND=100"; оптический размер — по кеглю."""
+    """Variable font (Google Sans Flex): axes from "wght=500,ROND=100"; optical size defaults to font size."""
     try:
         axes = font.get_variation_axes()
     except Exception:
@@ -156,11 +156,11 @@ def do_font(out, name, path, size, chars, preview, axes=""):
             for cp, w, h, ox, oy, adv, bo, eo in glyphs]
     out.c.append(f"static const OrioleMask {name}_glyphs[] = {{\n" + "\n".join(rows) + "\n};")
     out.c.append(f"const OrioleFont {name} = {{{size}, {line}, {ascent}, {len(glyphs)}, {name}_codes, {name}_glyphs}};")
-    out.h.append(f"extern const OrioleFont {name};  // {os.path.basename(path)} {size} px, {len(glyphs)} букв, "
-                 f"строка {line}, базовая линия {ascent}")
+    out.h.append(f"extern const OrioleFont {name};  // {os.path.basename(path)} {size} px, {len(glyphs)} glyphs, "
+                 f"line {line}, baseline {ascent}")
     if missing:
-        print(f"  {name}: в шрифте нет букв: {''.join(missing)}")
-    # Превью: строка всех букв
+        print(f"  {name}: missing glyphs in font: {''.join(missing)}")
+    # Preview: single row of all glyphs
     W = sum(a.shape[1] + 4 for a in sheet) + 4
     H = max((a.shape[0] for a in sheet), default=1) + 8
     im = Image.new("L", (min(W, 4000), H), 0)
@@ -190,7 +190,7 @@ def do_icon(out, name, path, size, code, preview):
     font = ImageFont.truetype(path, size)
     a, _, _ = render_glyph(font, chr(code))
     if not a.any():
-        sys.exit(f"{name}: в {os.path.basename(path)} нет значка {hex(code)}")
+        sys.exit(f"{name}: {os.path.basename(path)} has no glyph {hex(code)}")
     return mask_out(out, name, a, preview, f"{os.path.basename(path)} {hex(code)} {size} px")
 
 
@@ -207,12 +207,12 @@ def do_image(out, name, path, width, preview):
     ys, xs = np.nonzero(a)
     rgba = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     a = rgba[:, :, 3].astype(np.float32) / 255
-    rgb = rgba[:, :, :3].astype(np.float32) * a[:, :, None]  # цвет × прозрачность («как на чёрном»)
+    rgb = rgba[:, :, :3].astype(np.float32) * a[:, :, None]  # premultiplied color x alpha ("as on black")
     r = np.clip(np.round(rgb[:, :, 0] * 31 / 255), 0, 31).astype(np.uint16)
     g = np.clip(np.round(rgb[:, :, 1] * 63 / 255), 0, 63).astype(np.uint16)
     b = np.clip(np.round(rgb[:, :, 2] * 31 / 255), 0, 31).astype(np.uint16)
     px = (r << 11) | (g << 5) | b
-    px = ((px & 0xFF) << 8) | (px >> 8)  # порядок дисплея: старший байт первым
+    px = ((px & 0xFF) << 8) | (px >> 8)  # display byte order: high byte first
     a4 = q4(rgba[:, :, 3])
     px[a4 == 0] = 0
     bits, ext = pack4(a4)
@@ -236,7 +236,7 @@ def main():
     out = Out()
     total = 0
     for raw in open(conf, encoding="utf-8"):
-        p = shlex.split(raw, comments=True)  # # — комментарий (внутри кавычек — обычный знак)
+        p = shlex.split(raw, comments=True)  # # is a comment (literal inside quotes)
         if not p:
             continue
         kind, name = p[0], p[1]
@@ -256,17 +256,17 @@ def main():
         elif kind == "image":
             n = do_image(out, name, os.path.join(sketch, p[2]), int(p[3]) if len(p) > 3 else 0, preview)
         else:
-            sys.exit(f"непонятная строка: {raw}")
+            sys.exit(f"unrecognized line: {raw}")
         total += n
-        print(f"  {kind:5} {name:14} {n / 1024:6.1f} КБ")
+        print(f"  {kind:5} {name:14} {n / 1024:6.1f} KB")
     src = os.path.join(sketch, "src")
     os.makedirs(src, exist_ok=True)
-    head = "// Сгенерировано tools/oriole_assets.py из assets/oriole.conf — руками не править.\n"
+    head = "// Generated by tools/oriole_assets.py from assets/oriole.conf — do not edit by hand.\n"
     with open(os.path.join(src, "oriole_assets.h"), "w") as f:
         f.write(head + "#pragma once\n#include <Oriole.h>\n\n" + "\n".join(out.h) + "\n")
     with open(os.path.join(src, "oriole_assets.cpp"), "w") as f:
         f.write(head + '#include "oriole_assets.h"\n\n' + "\n\n".join(out.c) + "\n")
-    print(f"всего {total / 1024:.0f} КБ во флеше → {os.path.relpath(src, ROOT)}/oriole_assets.*, превью — "
+    print(f"total {total / 1024:.0f} KB in flash -> {os.path.relpath(src, ROOT)}/oriole_assets.*, previews -> "
           f"{os.path.relpath(preview, ROOT)}/")
 
 

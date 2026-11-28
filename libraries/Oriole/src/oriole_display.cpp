@@ -1,18 +1,19 @@
-// Свой драйвер дисплея CO5300 (QSPI) для Oriole.
+// Custom CO5300 (QSPI) display driver for Oriole.
 //
-// Шина SPI2 — только наша (в AmoledBoard её делили с Arduino_GFX и брали на каждый кадр — 0,06 мс, а окно первой
-// пачки шло через драйвер — ещё 0,21 мс). Драйвер ESP-IDF нужен лишь при запуске: включить панель и выставить
-// регистры SPI для трёх видов передачи. Их мы запоминаем и дальше повторяем сами, из IRAM.
+// SPI2 bus is exclusively ours (in AmoledBoard it was shared with Arduino_GFX and acquired per frame — 0.06 ms,
+// and the first band's window went through the driver — another 0.21 ms). The ESP-IDF driver is only used at startup
+// to initialize the panel and configure SPI registers for three transfer shapes, which we snapshot and replay from IRAM.
 //
-// Протокол CO5300:
-//   * команда — одной линией: байт 0x02, адрес 0x00 команда 0x00, данные;
-//   * пиксели — четырьмя линиями: байт 0x32, адрес 0x00 0x3C 0x00 («продолжить запись»), RGB565 старшим байтом;
-//   * окно: CASET (0x2A, столбцы со сдвигом 6), PASET (0x2B, строки), RAMWR (0x2C). Начало окна — чётное,
-//     конец — нечётный. Окно до низа экрана: следующая пачка под этой с теми же столбцами идёт без команд окна;
-//   * CS (GPIO12) — свой: низкий на время передачи.
-// Очередь пачек: каждая — в своём DMA-буфере. Её отправляет прерывание канала DMA «всё ушло» (TOTAL_EOF): кончилась
-// пачка — тут же следующая. Свободный буфер ждём на семафоре (ядро спит, а не крутится в цикле: так было 2–4 мс
-// на кадр в AmoledBoard).
+// CO5300 protocol:
+//   * command — 1-line: byte 0x02, address 0x00 cmd 0x00, data;
+//   * pixels — 4-line: byte 0x32, address 0x00 0x3C 0x00 ("memory write continue"), big-endian RGB565;
+//   * window: CASET (0x2A, columns offset by 6), PASET (0x2B, rows), RAMWR (0x2C). Window start is even,
+//     end is odd. Window extends to the bottom of the screen: a subsequent band directly below with the same columns
+//     needs no window commands;
+//   * CS (GPIO12) — manual: held low for the duration of each transfer.
+// Band queue: each band has its own DMA buffer. Sent from the DMA channel TOTAL_EOF ISR: as soon as one band finishes,
+// the next starts immediately. Waiting for a free buffer blocks on a semaphore (core sleeps instead of busy-waiting,
+// which cost 2–4 ms/frame in AmoledBoard).
 #include "oriole_internal.h"
 
 #include <driver/gpio.h>
@@ -23,13 +24,13 @@
 #include <hal/spi_ll.h>
 #include <soc/gdma_channel.h>
 
-#define X_OFFSET 6          // смещение столбцов панели
+#define X_OFFSET 6          // panel column offset
 #define MAX_PX (ORIOLE_ROWS * ORIOLE_W)
 #define MAX_BUFS 4
 
 static spi_device_handle_t dev_init, dev_fast;
 
-struct Shape {  // регистры SPI для одного вида передачи — как их выставил драйвер
+struct Shape {  // SPI registers for one transfer kind, as configured by the driver
   uint32_t ctrl, user, user1, user2, misc;
 };
 enum { SHAPE_CMD4, SHAPE_CMD0, SHAPE_PX };
@@ -42,7 +43,7 @@ struct Job {
   const uint16_t *buf;
   int bytes;
   bool win;
-  uint32_t caset, paset;  // 4 байта данных окна, как в регистре W0
+  uint32_t caset, paset;  // 4 window data bytes, formatted for W0 register
   uint16_t y;
 };
 static uint16_t *bufs[MAX_BUFS];
@@ -52,9 +53,9 @@ static DRAM_ATTR volatile int q_head, q_count, fly = -1;
 static DRAM_ATTR uint32_t fly_t;
 static DRAM_ATTR SemaphoreHandle_t free_sem;
 static portMUX_TYPE q_mux = portMUX_INITIALIZER_UNLOCKED;
-static int last_x = -1, last_w, last_y;  // окно прошлой пачки
+static int last_x = -1, last_w, last_y;  // previous band's window
 
-// ---------- Свои передачи (IRAM) ----------
+// ---------- Custom transfers (IRAM) ----------
 static inline void IRAM_ATTR cs_low() {
   REG_WRITE(GPIO_OUT_W1TC_REG, 1u << ORIOLE_PIN_CS);
 }
@@ -68,7 +69,7 @@ static void IRAM_ATTR set_shape(int kind, uint32_t addr) {
   spi_ll_clear_int_stat(hw);
   hw->ctrl.val = s.ctrl, hw->user.val = s.user, hw->user1.val = s.user1, hw->user2.val = s.user2;
   hw->misc.val = s.misc;
-  hw->addr = addr << 8;  // 24 бита адреса — от старшего бита регистра
+  hw->addr = addr << 8;  // 24-bit address is left-aligned in the register
 }
 
 static inline void IRAM_ATTR go() {
@@ -83,7 +84,7 @@ static inline void IRAM_ATTR finish() {
   cs_high();
 }
 
-// Команда с 0..4 байтами данных (из регистра W0, без DMA) — ~1 мкс, ждём тут же
+// Command with 0..4 data bytes (from W0 register, no DMA) — ~1 us, busy-wait in place
 static void IRAM_ATTR own_cmd(uint8_t cmd, uint32_t data, int n) {
   spi_dev_t *hw = &GPSPI2;
   set_shape(n ? SHAPE_CMD4 : SHAPE_CMD0, (uint32_t)cmd << 8);
@@ -96,7 +97,7 @@ static void IRAM_ATTR own_cmd(uint8_t cmd, uint32_t data, int n) {
   finish();
 }
 
-static void IRAM_ATTR own_px(const uint16_t *buf, int bytes) {  // пиксели по DMA, конца не ждём
+static void IRAM_ATTR own_px(const uint16_t *buf, int bytes) {  // pixels via DMA, fire-and-forget
   spi_dev_t *hw = &GPSPI2;
   const uint8_t *p = (const uint8_t *)buf;
   int n = 0;
@@ -127,7 +128,7 @@ static void IRAM_ATTR own_px(const uint16_t *buf, int bytes) {  // пиксел�
   go();
 }
 
-static void IRAM_ATTR kick() {  // под q_mux: шина свободна — следующая пачка из очереди
+static void IRAM_ATTR kick() {  // under q_mux: bus is idle — launch next queued band
   if (fly >= 0 || !q_count) return;
   const int i = q_head;
   const Job &j = jobs[i];
@@ -145,7 +146,7 @@ static void IRAM_ATTR dma_isr(void *) {
   bool freed = false;
   portENTER_CRITICAL_ISR(&q_mux);
   if (fly >= 0) {
-    finish();  // всё ушло в SPI — дождаться последних байт (~2 мкс) и поднять CS
+    finish();  // DMA done feeding SPI — wait for final bytes (~2 us) and raise CS
     if (fly_t) trace_span(TR_DMA, fly_t, jobs[fly].y);
     fly = -1, freed = true;
     kick();
@@ -153,17 +154,17 @@ static void IRAM_ATTR dma_isr(void *) {
   portEXIT_CRITICAL_ISR(&q_mux);
   if (!freed) return;
   BaseType_t woken = pdFALSE;
-  xSemaphoreGiveFromISR(free_sem, &woken);  // вне критической секции
+  xSemaphoreGiveFromISR(free_sem, &woken);  // outside critical section
   if (woken) portYIELD_FROM_ISR();
 }
 
-// ---------- Сторож очереди ----------
-// Пока работает Wi-Fi, DMA иногда не успевает подать байты: SPI досчитывает свои биты и останавливается (usr = 0), а
-// у DMA в очереди остаются данные — «всё ушло» (TOTAL_EOF) не наступит никогда, и кадры встали бы навсегда (так и
-// было: sys показывал dma busy, spi2 usr 0, fifo полон). Не от скорости шины (на 40 МГц так же) и не от приоритета
-// каналов DMA. AmoledBoard в том же случае считает пачку законченной, как только закончил SPI (blit_poll), — здесь
-// так же: буфер не освободился за 3 мс (пачка идёт 0,4 мс), SPI стоит, а «всё ушло» нет — сбросить канал, запустить
-// следующую пачку и перерисовать эту (её строки могли уйти с мусором) в следующем кадре
+// ---------- Queue watchdog ----------
+// While Wi-Fi is active, DMA occasionally fails to feed bytes in time: SPI finishes clocking its bits and stops
+// (usr = 0), while DMA still has data queued — TOTAL_EOF never fires and frames would hang forever (observed: sys
+// showed dma busy, spi2 usr 0, fifo full). Independent of bus speed (same at 40 MHz) and DMA channel priority.
+// AmoledBoard treats a band as done as soon as SPI finishes (blit_poll) — we do the same: if no buffer frees within
+// 3 ms (a band takes 0.4 ms), SPI is idle, and TOTAL_EOF hasn't fired, reset the channel, launch the next band, and
+// mark this band damaged (its rows may have shifted out garbage) to redraw on the next frame
 static volatile uint32_t stalls;
 
 static void take_free() {
@@ -202,7 +203,7 @@ uint16_t *hd_buffer() {
 
 void hd_send(int x0, int y, int w, int rows) {
   const bool cont = x0 == last_x && w == last_w && y == last_y;
-  const int x1 = x0 + X_OFFSET, x2 = x1 + w - 1, y2 = ORIOLE_H - 1;  // окно — до низа экрана
+  const int x1 = x0 + X_OFFSET, x2 = x1 + w - 1, y2 = ORIOLE_H - 1;  // window extends to bottom of screen
   const uint8_t win[2][4] = {{(uint8_t)(x1 >> 8), (uint8_t)x1, (uint8_t)(x2 >> 8), (uint8_t)x2},
                              {(uint8_t)(y >> 8), (uint8_t)y, (uint8_t)(y2 >> 8), (uint8_t)y2}};
   last_x = x0, last_w = w, last_y = y + rows;
@@ -220,7 +221,7 @@ void hd_send(int x0, int y, int w, int rows) {
 void hd_wait_idle() {
   for (int i = 0; i < nbufs; i++) take_free();
   for (int i = 0; i < nbufs; i++) xSemaphoreGive(free_sem);
-  last_x = -1;  // первая пачка следующего кадра — всегда с командами окна
+  last_x = -1;  // first band of the next frame always sends window commands
 }
 
 static uint8_t cur_bright = 180;
@@ -237,7 +238,7 @@ bool hd_panel_is_on() {
   return panel_on;
 }
 
-void hd_set_brightness(uint8_t level) {  // шина свободна (между кадрами)
+void hd_set_brightness(uint8_t level) {  // bus is idle (between frames)
   cur_bright = level;
   if (panel_on) own_cmd(0x51, level, 1);
 }
@@ -246,13 +247,13 @@ void hd_restore_brightness() {
   if (panel_on) own_cmd(0x51, cur_bright, 1);
 }
 
-void hd_set_idle(bool on) {  // CO5300 Idle Mode: 0x39 (8 цветов, ниже частота) / 0x38 (обычный режим)
+void hd_set_idle(bool on) {  // CO5300 Idle Mode: 0x39 (8 colors, lower refresh rate) / 0x38 (normal mode)
   if (panel_idle == on) return;
   panel_idle = on;
   if (panel_on) own_cmd(on ? 0x39 : 0x38, 0, 0);
 }
 
-void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120 мс + 0x29 (включается на 0 яркости)
+void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120 ms + 0x29 (wakes at 0 brightness)
   if (panel_on == on) return;
   if (!on) {
     panel_on = false;
@@ -260,7 +261,7 @@ void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120
     if (panel_idle) own_cmd(0x38, 0, 0), panel_idle = false;
     own_cmd(0x28, 0, 0);  // Display Off
     own_cmd(0x34, 0, 0);  // TE Off
-    own_cmd(0x10, 0, 0);  // Sleep In: выключает преобразователи и генератор панели
+    own_cmd(0x10, 0, 0);  // Sleep In: powers down panel converters and oscillator
     vTaskDelay(pdMS_TO_TICKS(5));
   } else {
     own_cmd(0x11, 0, 0);  // Sleep Out
@@ -292,18 +293,18 @@ void hd_state(int *f, int *queued, int *free_bufs) {
   *f = fly, *queued = q_count, *free_bufs = free_sem ? (int)uxSemaphoreGetCount(free_sem) : -1;
 }
 
-// ---------- Сигнал TE ----------
+// ---------- TE signal ----------
 static DRAM_ATTR volatile uint32_t te_rise, te_period, te_count, te_blank = 616;
 static DRAM_ATTR volatile TaskHandle_t te_waiter;
-static portMUX_TYPE te_mux = portMUX_INITIALIZER_UNLOCKED;  // номер сигнала и его время — парой (hd_te_snapshot)
+static portMUX_TYPE te_mux = portMUX_INITIALIZER_UNLOCKED;  // TE count and timestamp read as a pair (hd_te_snapshot)
 
 static void IRAM_ATTR te_isr(void *) {
   const uint32_t now = (uint32_t)esp_timer_get_time();
-  if ((REG_READ(GPIO_IN_REG) >> ORIOLE_PIN_TE) & 1) {  // начало паузы между проходами
+  if ((REG_READ(GPIO_IN_REG) >> ORIOLE_PIN_TE) & 1) {  // start of blanking interval between scans
     if (oriole_trace_on) oriole_trace_put(TR_TE, now, 0, 0);
     portENTER_CRITICAL_ISR(&te_mux);
-    // Период — только между соседними сигналами: после сна или паузы панели «период» был бы длиной в сон, и движок
-    // растянул бы по нему проход (вслед за проходом ждал бы секунды)
+    // Period is only measured between adjacent pulses: after sleep or panel pause, the gap would span the whole sleep
+    // and stretch the scan estimate (making behind-the-scan wait for seconds)
     if (te_rise && now - te_rise < 25000) te_period = now - te_rise;
     te_rise = now;
     te_count++;
@@ -314,16 +315,16 @@ static void IRAM_ATTR te_isr(void *) {
       vTaskNotifyGiveFromISR(w, &woken);
       if (woken) portYIELD_FROM_ISR();
     }
-  } else {  // начало прохода по строкам
+  } else {  // start of active row scan
     if (now - te_rise < 2000) te_blank = now - te_rise;
     if (oriole_trace_on) oriole_trace_put(TR_SCAN, now, 0, 0);
   }
 }
 
-// Ждущий записан до проверки счётчика: сигнал, пришедший между проверкой и сном, не теряется
+// Waiter is registered before checking the counter so a pulse arriving between check and sleep is not missed
 bool hd_wait_te(uint32_t count, uint32_t timeout_ms) {
   te_waiter = xTaskGetCurrentTaskHandle();
-  ulTaskNotifyTake(pdTRUE, 0);  // старые уведомления не считаются — смотрим на счётчик
+  ulTaskNotifyTake(pdTRUE, 0);  // stale notifications don't count — rely on the counter
   bool ok = true;
   while (ok && (int32_t)(te_count - count) < 0) ok = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeout_ms)) > 0;
   te_waiter = nullptr;
@@ -349,7 +350,7 @@ uint32_t hd_te_blank() {
   return te_blank;
 }
 
-// ---------- Запуск ----------
+// ---------- Startup ----------
 static void IRAM_ATTR cb_cs_low(spi_transaction_t *) {
   cs_low();
 }
@@ -364,7 +365,7 @@ static spi_device_handle_t add_dev(uint32_t hz) {
   c.mode = 0;
   c.clock_source = SPI_CLK_SRC_DEFAULT;
   c.clock_speed_hz = hz;
-  c.spics_io_num = -1;  // CS ведём сами
+  c.spics_io_num = -1;  // CS driven manually
   c.flags = SPI_DEVICE_HALFDUPLEX;
   c.queue_size = 1;
   c.pre_cb = cb_cs_low;
@@ -374,7 +375,7 @@ static spi_device_handle_t add_dev(uint32_t hz) {
   return h;
 }
 
-// Передача через драйвер ESP-IDF (только при запуске); shape ≥ 0 — запомнить её регистры
+// Transfer via ESP-IDF driver (startup only); shape >= 0 snapshots its registers
 static void idf_tx(spi_device_handle_t d, uint8_t cmd, const void *data, int bytes, bool quad, int shape = -1) {
   spi_transaction_t t = {};
   t.cmd = quad ? 0x32 : 0x02;
@@ -384,7 +385,7 @@ static void idf_tx(spi_device_handle_t d, uint8_t cmd, const void *data, int byt
     t.flags |= SPI_TRANS_USE_TXDATA;
     memcpy(t.tx_data, data, bytes);
   } else {
-    t.tx_buffer = bytes ? data : nullptr;  // без данных — только nullptr, иначе драйвер отказывает (и assert)
+    t.tx_buffer = bytes ? data : nullptr;  // must be nullptr when bytes == 0, else the driver rejects it (assert)
   }
   t.length = bytes * 8;
   spi_device_polling_start(d, &t, portMAX_DELAY);
@@ -401,9 +402,9 @@ static void panel_cmd(uint8_t cmd, int data = -1) {
 }
 
 bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
-  // Падение во сне оставляет выводы тача и датчика движения «будить по уровню» с включённым прерыванием — перезагрузка
-  // это сохраняет, и первое же прерывание (здесь ставится их служба) зацикливалось: второе падение подряд и безопасный
-  // режим с чёрным экраном (oriole_power.cpp). Сначала — сбросить
+  // A crash during sleep leaves the touch and IMU pins configured for level wakeup with interrupts enabled — this
+  // survives reboot, causing an interrupt storm as soon as the ISR service is installed here, triggering a second
+  // consecutive crash and safe mode with a black screen (oriole_power.cpp). Clear them first
   for (int p : {ORIOLE_PIN_TP_INT, ORIOLE_PIN_IMU_INT1, ORIOLE_PIN_BOOT})
     gpio_wakeup_disable((gpio_num_t)p), gpio_intr_disable((gpio_num_t)p);
   gpio_set_direction((gpio_num_t)ORIOLE_PIN_CS, GPIO_MODE_OUTPUT);
@@ -424,12 +425,12 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
     LOG("display: SPI bus init failed\n");
     return false;
   }
-  dev_init = add_dev(40000000);  // включение панели — на паспортной частоте
+  dev_init = add_dev(40000000);  // panel init at spec clock
   dev_fast = add_dev(hz);
   if (!dev_init || !dev_fast) return false;
 
   hc_stage(2);
-  // Сброс и включение (последовательность — как у Waveshare)
+  // Reset and init (Waveshare sequence)
   gpio_set_level((gpio_num_t)ORIOLE_PIN_RST, 1);
   delay(10);
   gpio_set_level((gpio_num_t)ORIOLE_PIN_RST, 0);
@@ -440,13 +441,13 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   delay(120);
   panel_cmd(0xFE, 0x00);
   panel_cmd(0xC4, 0x80);  // SPI mode control
-  panel_cmd(0x3A, 0x55);  // 16 бит на пиксель
-  panel_cmd(0x53, 0x20);  // яркость управляется командой 0x51
-  panel_cmd(0x63, 0xFF);  // яркость HBM
-  panel_cmd(0x36, 0x00);  // MADCTL: без поворота, RGB
-  panel_cmd(0x20);        // без инверсии
+  panel_cmd(0x3A, 0x55);  // 16 bits per pixel
+  panel_cmd(0x53, 0x20);  // brightness controlled by 0x51
+  panel_cmd(0x63, 0xFF);  // HBM brightness
+  panel_cmd(0x36, 0x00);  // MADCTL: no rotation, RGB
+  panel_cmd(0x20);        // inversion off
 
-  // Буферы и первая передача пикселей через драйвер — чёрный экран и заодно регистры видов передачи
+  // Buffers and first pixel transfer via driver — clears screen to black and captures transfer shape registers
   nbufs = constrain(buffers, 2, MAX_BUFS);
   for (int i = 0; i < nbufs; i++) {
     bufs[i] = (uint16_t *)heap_caps_aligned_alloc(16, MAX_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
@@ -465,7 +466,7 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
     idf_tx(dev_fast, 0, bufs[0], min(ORIOLE_ROWS, ORIOLE_H - y) * ORIOLE_W * 2, true, SHAPE_PX);
 
   hc_stage(3);
-  // Канал GDMA, который драйвер подключил к SPI2, и своё прерывание «всё ушло»
+  // Find the GDMA channel attached to SPI2 by the driver and install our TOTAL_EOF ISR
   for (int ch = 0; ch < SOC_GDMA_PAIRS_PER_GROUP; ch++)
     if (GDMA.channel[ch].out.peri_sel.sel == SOC_GDMA_TRIG_PERIPH_SPI2) dma_ch = ch;
   if (dma_ch < 0 || esp_intr_alloc(ETS_DMA_OUT_CH0_INTR_SOURCE + dma_ch, ESP_INTR_FLAG_IRAM, dma_isr, nullptr,
@@ -475,20 +476,20 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   }
   gdma_ll_tx_enable_interrupt(&GDMA, dma_ch, GDMA_LL_EVENT_TX_TOTAL_EOF, true);
   free_sem = xSemaphoreCreateCounting(nbufs, nbufs);
-  spi_device_acquire_bus(dev_fast, portMAX_DELAY);  // шина наша навсегда: драйвер её больше не трогает
+  spi_device_acquire_bus(dev_fast, portMAX_DELAY);  // own the bus permanently: driver won't touch it again
 
   cur_bright = brightness, panel_on = true, panel_idle = false;
-  own_cmd(0x29, 0, 0);           // Display On — уже чёрный
-  own_cmd(0x51, brightness, 1);  // яркость
-  own_cmd(0x58, 0x00, 1);        // без «усиления контраста»
-  own_cmd(0x35, 0x00, 1);        // TE: линия поднимается в паузе между проходами
+  own_cmd(0x29, 0, 0);           // Display On — already black
+  own_cmd(0x51, brightness, 1);  // brightness
+  own_cmd(0x58, 0x00, 1);        // disable contrast enhancement
+  own_cmd(0x35, 0x00, 1);        // TE: line goes high during blanking between scans
 
   gpio_config_t te = {};
   te.pin_bit_mask = 1ull << ORIOLE_PIN_TE;
   te.mode = GPIO_MODE_INPUT;
   te.intr_type = GPIO_INTR_ANYEDGE;
   gpio_config(&te);
-  gpio_install_isr_service(ESP_INTR_FLAG_IRAM);  // уже стоит — не страшно
+  gpio_install_isr_service(ESP_INTR_FLAG_IRAM);  // harmless if already installed
   gpio_isr_handler_add((gpio_num_t)ORIOLE_PIN_TE, te_isr, nullptr);
   te_enabled = true;
   LOG("display: CO5300 ok, bus %lu MHz, %d DMA buffers, DMA channel %d\n", (unsigned long)(hz / 1000000), nbufs,

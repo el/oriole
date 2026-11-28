@@ -1,17 +1,17 @@
-// Свой драйвер тача CST9217 (I2C 0x5A) для Oriole.
+// Custom CST9217 touch driver (I2C 0x5A) for Oriole.
 //
-// Пока палец на экране, чип ~60 раз в секунду опускает линию INT (GPIO11) — новый отчёт. Прерывание запоминает
-// время и будит задачу чтения (ядро 0). Отчёт: записать 0xD0 0x00, прочитать 15 байт, подтвердить 0xD0 0x00 0xAB.
-//   байт 6 — 0xAB (отчёт настоящий); байт 5 & 0x7F — сколько пальцев;
-//   палец: [id << 4 | состояние (6 — нажат)] [x >> 4] [y >> 4] [x & 15 << 4 | y & 15];
-//   оси зеркальные: x = 466 − x, y = 466 − y.
-// Когда палец убрали, приходит отчёт без пальцев — отпускаем сразу (60 мс без отчётов — тоже).
+// While a finger is on the screen, the chip pulls INT (GPIO11) low ~60 times/s to signal a new report. The ISR records
+// the timestamp and wakes the reader task (core 0). Report read: write 0xD0 0x00, read 15 bytes, ack with 0xD0 0x00 0xAB.
+//   byte 6 — 0xAB (valid report); byte 5 & 0x7F — finger count;
+//   finger: [id << 4 | state (6 = down)] [x >> 4] [y >> 4] [x & 15 << 4 | y & 15];
+//   axes are mirrored: x = 466 - x, y = 466 - y.
+// When the finger is lifted, a zero-finger report arrives — release immediately (also after 60 ms with no reports).
 //
-// На той же шине — чип питания AXP2101 (0x34): кнопку PWR читает он, а не ESP32. Эта же задача раз в 100 мс читает
-// его флаги прерываний (регистр 0x49: бит 3 — короткое нажатие, после отпускания; бит 2 — долгое, ~1,5 с, пока
-// держат) и сбрасывает их, записав те же биты. Шина у драйвера i2c_master одна на оба чипа и сама их чередует.
-// Раз в 2 с — батарея: есть ли (0x00, бит 3), USB (0x00 бит 5 и 0x01 бит 3 = 0), заряжается (0x01, биты 6..5 = 1),
-// процент (0xA4 — «топливомер» чипа, включён битом 3 в 0x18), напряжение (0x34/0x35, мВ — АЦП включён битом 0 в 0x30).
+// The AXP2101 PMU (0x34) shares the same bus: it reads the PWR button rather than the ESP32. The same task polls its
+// interrupt flags every 100 ms (reg 0x49: bit 3 = short press on release; bit 2 = long press, ~1.5 s while held) and
+// clears them by writing the same bits back. The i2c_master driver shares one bus across both chips and arbitrates them.
+// Every 2 s — battery: present (0x00, bit 3), USB (0x00 bit 5 and 0x01 bit 3 = 0), charging (0x01, bits 6..5 = 1),
+// percentage (0xA4 — chip fuel gauge, enabled by bit 3 in 0x18), voltage (0x34/0x35, mV — ADC enabled by bit 0 in 0x30).
 #include "oriole_internal.h"
 
 #include <driver/gpio.h>
@@ -19,7 +19,7 @@
 
 static i2c_master_bus_handle_t bus;
 static i2c_master_dev_handle_t dev, pmu;
-static SemaphoreHandle_t bus_mx;  // задача тача держит шину на время своих обменов, сон — на время сна
+static SemaphoreHandle_t bus_mx;  // touch task holds the bus during transfers; sleep holds it while asleep
 
 void ht_bus_lock() {
   if (bus_mx) xSemaphoreTake(bus_mx, portMAX_DELAY);
@@ -27,7 +27,7 @@ void ht_bus_lock() {
 void ht_bus_unlock() {
   if (bus_mx) xSemaphoreGive(bus_mx);
 }
-static volatile uint8_t pwr_ev;  // ORIOLE_PWR_* с прошлого oriole_pwr_event()
+static volatile uint8_t pwr_ev;  // ORIOLE_PWR_* since the last oriole_pwr_event()
 static volatile bool touch_idle;
 static uint32_t pmu_at, batt_at;
 static OrioleBattery batt;
@@ -89,7 +89,7 @@ static void IRAM_ATTR tp_isr(void *) {
   if (woken) portYIELD_FROM_ISR();
 }
 
-// Для журнала: где коснулся и отпустил, сколько отчётов
+// For logging: touch-down/release coordinates and report count
 static int16_t down_x, down_y, last_x, last_y;
 static uint16_t reports;
 
@@ -102,7 +102,7 @@ static void release(const char *why) {
   reports = 0;
 }
 
-// Кнопка PWR: флаги чипа питания — раз в 100 мс (250 мс в простое)
+// PWR button: PMU interrupt flags polled every 100 ms (250 ms when idle)
 static void pmu_poll() {
   const uint32_t period = touch_idle ? 250u : 100u;
   if (!pmu || millis() - pmu_at < period) return;
@@ -128,7 +128,7 @@ static void touch_task(void *) {
     battery_poll();
     ht_bus_unlock();
     const uint32_t wait_ms = hist_n ? 60u : touch_idle ? 250u : 100u;
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms))) {  // 60 мс без отчётов — палец убрали
+    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms))) {  // 60 ms with no reports — finger lifted
       if (hist_n) release("timeout");
       continue;
     }
@@ -213,13 +213,13 @@ bool ht_begin() {
   dc.scl_speed_hz = 400000;
   if (i2c_master_bus_add_device(bus, &dc, &dev) != ESP_OK) return false;
 
-  gpio_set_direction((gpio_num_t)ORIOLE_PIN_TP_RST, GPIO_MODE_OUTPUT);  // сброс: низкий 10 мс
+  gpio_set_direction((gpio_num_t)ORIOLE_PIN_TP_RST, GPIO_MODE_OUTPUT);  // reset: low for 10 ms
   gpio_set_level((gpio_num_t)ORIOLE_PIN_TP_RST, 0);
   delay(10);
   gpio_set_level((gpio_num_t)ORIOLE_PIN_TP_RST, 1);
   delay(50);
   const bool found = i2c_master_probe(bus, 0x5A, 50) == ESP_OK;
-  // Чип питания: прерывания короткого и долгого нажатия PWR (регистр 0x41, биты 3 и 2), старые флаги — сбросить
+  // PMU: enable PWR short/long press interrupts (reg 0x41, bits 3 and 2) and clear stale flags
   dc.device_address = 0x34;
   if (i2c_master_probe(bus, 0x34, 50) == ESP_OK && i2c_master_bus_add_device(bus, &dc, &pmu) == ESP_OK) {
     uint8_t reg = 0x41, en = 0;
@@ -227,7 +227,7 @@ bool ht_begin() {
     const uint8_t w[2] = {0x41, (uint8_t)(en | 0x0C)}, c[2] = {0x49, 0x0F};
     i2c_master_transmit(pmu, w, 2, 20);
     i2c_master_transmit(pmu, c, 2, 20);
-    pmu_set_bits(0x30, 0x01), pmu_set_bits(0x68, 0x01), pmu_set_bits(0x18, 0x08);  // АЦП батареи, её поиск, топливомер
+    pmu_set_bits(0x30, 0x01), pmu_set_bits(0x68, 0x01), pmu_set_bits(0x18, 0x08);  // battery ADC, detection, fuel gauge
   } else {
     pmu = nullptr;
   }
@@ -236,7 +236,7 @@ bool ht_begin() {
     LOG("battery: %s, %d%%, %u mV, usb %s, %s\n", b.present ? "present" : "none", b.percent, b.mv, b.usb ? "yes" : "no",
         b.charging ? "charging" : "not charging");
   });
-  oriole_command("pwr", [](const char *a) {  // pwr / pwr long — то же, что нажатие кнопки PWR
+  oriole_command("pwr", [](const char *a) {  // pwr / pwr long — same as pressing the PWR button
     __atomic_fetch_or(&pwr_ev, strstr(a, "long") ? ORIOLE_PWR_LONG : ORIOLE_PWR_CLICK, __ATOMIC_RELAXED);
     oriole_wake_notify();
   });

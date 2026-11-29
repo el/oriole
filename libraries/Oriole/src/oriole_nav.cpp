@@ -39,7 +39,7 @@ enum { V_HOME, V_TOP, V_OPEN, V_BACK };
 // Screen stack: scr[0] is main, scr[1..depth] are opened on top (from main or from an open screen, up to NAV_MAX).
 // Android 16 transition and swipe-back always operate between the top two: scr[depth - 1] ("lower", view v_home) and
 // scr[depth] (view v_top); back pops one level. Any lower screens remain hidden.
-#define NAV_MAX 4
+#define NAV_MAX 6
 static OrioleScreen scr[NAV_MAX + 1];
 static int depth;
 static int view = V_HOME;

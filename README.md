@@ -59,7 +59,7 @@ dims to an Always On clock and sleeps until you touch it, press a button or pick
 | Gemini | the voice assistant and its history |
 | Music | what plays on your phone, with controls |
 | Calendar | the next 7 days from a private iCal link, recurring events included |
-| Weather | up to four places from [Open-Meteo](https://open-meteo.com); tap a place for the week, sunrise, sunset and the moon |
+| Weather | multiple locations from [Open-Meteo](https://open-meteo.com), managed directly on the watch or via the controller; tap a place for the week, sunrise, sunset and the moon |
 | World clock | the time in your weather places |
 | Home | [Home Assistant](https://www.home-assistant.io) lights (with dimmer slider), climate thermostats, sensors, switches, scenes and scripts — with `.local` mDNS support |
 | Camera | a remote shutter for your phone, with a 3-second timer |
@@ -68,10 +68,10 @@ dims to an Always On clock and sleeps until you touch it, press a button or pick
 | Level | a bubble level; tap to set the current angle as level |
 | Noise | how loud it is around you, with a warning after three loud minutes |
 | Games | Pop, Tilt, Orbit, Echo, Quick, Dodge, Break (circular brick breaker), 2048 and Dice/Coin (shake to roll), with best scores |
-| Settings | clock face & dials, tiles, display, sound, Gemini, Wi-Fi, Bluetooth & Find my phone, battery, restart and power off |
+| Settings | clock face & dials, tiles, display, sound, Gemini, Bluetooth & Find my phone, Wi-Fi (scan, saved list & T9 password entry), Weather (units & locations list), battery, restart and power off |
 
 **Web controller.** Everything is set up from [one web page](https://el.github.io/oriole/controller/) in Chrome or
-Edge, over USB: Wi-Fi (up to three networks), the Gemini key, voice and language, weather places, the clock, complications,
+Edge, over USB: Wi-Fi networks, the Gemini key, voice and language, weather locations, the clock, complications,
 tile order, custom Photo watch face crop & upload, config backup & restore (JSON), the calendar link and Home Assistant. It
 also has a live, clickable view of the screen and the device's log.
 
@@ -137,7 +137,7 @@ Each [release](https://github.com/el/oriole/releases) has two files:
 Write either one with [Espressif's web flasher](https://espressif.github.io/esptool-js/) or with esptool:
 
 ```bash
-esptool --chip esp32s3 write-flash 0x0 oriole-2.2.3-full.bin
+esptool --chip esp32s3 write-flash 0x0 oriole-2.3.0-full.bin
 ```
 
 If the board doesn't show up, hold **BOOT** while plugging it in.

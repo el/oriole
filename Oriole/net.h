@@ -141,11 +141,98 @@ static void net_set_low_latency(bool on) {  // Gemini audio streaming: disable W
   if (net_task_h) xTaskNotifyGive(net_task_h);
 }
 
+// ---------- On-device Wi-Fi scan (runs on net_task so BLE pauses cleanly and the frame task never blocks) ----------
+#define NET_SCAN_MAX 12
+struct NetScanAp {
+  char ssid[33];
+  int8_t rssi;
+  bool open;
+};
+static portMUX_TYPE net_scan_mux = portMUX_INITIALIZER_UNLOCKED;
+static NetScanAp net_scan_res[NET_SCAN_MAX];
+static int net_scan_n;
+static volatile bool net_scan_req, net_scan_busy;
+static volatile uint32_t net_scan_ver;
+
+static void net_scan_start() {  // safe from any task (frame task)
+  net_scan_req = true;
+  net_scan_busy = true;
+  if (net_task_h) xTaskNotifyGive(net_task_h);
+}
+
+static int net_scan_copy(NetScanAp *out, int cap) {  // snapshot results for the UI
+  portENTER_CRITICAL(&net_scan_mux);
+  const int n = min(net_scan_n, cap);
+  for (int i = 0; i < n; i++) out[i] = net_scan_res[i];
+  portEXIT_CRITICAL(&net_scan_mux);
+  return n;
+}
+
 static void net_task(void *) {
   uint32_t since = 0, retry_at = 0;
   bool held = false, wifi_no_sleep = false;
   char ssid[33], pass[65];
   for (;;) {
+    if (net_scan_req) {
+      net_scan_req = false;
+      net_scan_busy = true;
+      const bool was_up = net_state == NET_UP;
+      if (net_state == NET_CONNECTING) {
+        WiFi.disconnect(true), WiFi.mode(WIFI_OFF);
+        net_state = NET_OFF;
+      }
+      if (!was_up) {
+        if (!held) oriole_stay_awake(true), held = true;
+        bt_radio(true);
+        WiFi.mode(WIFI_STA);
+      }
+      LOG("wifi: scanning nearby networks\n");
+      const int found = WiFi.scanNetworks(false, false, false, 150);
+      NetScanAp tmp[NET_SCAN_MAX];
+      int tn = 0;
+      for (int k = 0; k < found; k++) {
+        String s = WiFi.SSID(k);
+        if (!s.length()) continue;
+        const int8_t rssi = (int8_t)constrain((int)WiFi.RSSI(k), -127, 0);
+        const bool open = WiFi.encryptionType(k) == WIFI_AUTH_OPEN;
+        int dup = -1;
+        for (int i = 0; i < tn; i++)
+          if (!strcmp(tmp[i].ssid, s.c_str())) {
+            dup = i;
+            break;
+          }
+        if (dup >= 0) {
+          if (rssi > tmp[dup].rssi) tmp[dup].rssi = rssi, tmp[dup].open = open;
+        } else if (tn < NET_SCAN_MAX) {
+          strlcpy(tmp[tn].ssid, s.c_str(), sizeof(tmp[tn].ssid));
+          tmp[tn].rssi = rssi, tmp[tn].open = open, tn++;
+        } else {
+          int w = 0;
+          for (int i = 1; i < tn; i++)
+            if (tmp[i].rssi < tmp[w].rssi) w = i;
+          if (rssi > tmp[w].rssi) {
+            strlcpy(tmp[w].ssid, s.c_str(), sizeof(tmp[w].ssid));
+            tmp[w].rssi = rssi, tmp[w].open = open;
+          }
+        }
+      }
+      WiFi.scanDelete();
+      // Sort descending by signal strength
+      for (int i = 0; i < tn; i++)
+        for (int j = i + 1; j < tn; j++)
+          if (tmp[j].rssi > tmp[i].rssi) {
+            NetScanAp t = tmp[i];
+            tmp[i] = tmp[j], tmp[j] = t;
+          }
+      portENTER_CRITICAL(&net_scan_mux);
+      net_scan_n = tn;
+      for (int i = 0; i < tn; i++) net_scan_res[i] = tmp[i];
+      portEXIT_CRITICAL(&net_scan_mux);
+      if (!was_up) WiFi.mode(WIFI_OFF);
+      net_scan_busy = false;
+      net_scan_ver++;
+      LOG("wifi: scan done (%d networks)\n", tn);
+    }
     const uint32_t now = millis();
     if (net_reconnect && (net_state == NET_UP || net_state == NET_CONNECTING)) {  // new Wi-Fi settings: start over
       LOG("wifi: reconnecting with the new settings\n");
@@ -166,14 +253,8 @@ static void net_task(void *) {
         }
         if (net_state == NET_FAILED && (int32_t)(now - retry_at) < 0 && !net_poked) break;
         {  // a scope of its own: the declarations below, inside a case
-        char nets[3][2][65];  // the networks set: [i][0] the name, [i][1] the password
-        int nn = 0;
-        {
-          CfgLock l;
-          const char *S[3][2] = {{cfg.ssid, cfg.pass}, {cfg.ssid2, cfg.pass2}, {cfg.ssid3, cfg.pass3}};
-          for (auto &n : S)
-            if (*n[0]) strlcpy(nets[nn][0], n[0], 33), strlcpy(nets[nn][1], n[1], 65), nn++;
-        }
+        static WifiNet nets[WIFI_MAX];
+        const int nn = wifi_list_copy(nets, WIFI_MAX);
         net_poked = false;
         if (!nn) {
           net_state = NET_NO_SSID;
@@ -188,10 +269,10 @@ static void net_task(void *) {
           int best = -1000;
           for (int k = 0; k < found; k++)
             for (int i = 0; i < nn; i++)
-              if (WiFi.SSID(k) == nets[i][0] && WiFi.RSSI(k) > best) best = WiFi.RSSI(k), pick = i;
+              if (WiFi.SSID(k) == nets[i].ssid && WiFi.RSSI(k) > best) best = WiFi.RSSI(k), pick = i;
           WiFi.scanDelete();
         }
-        strlcpy(ssid, nets[pick][0], sizeof(ssid)), strlcpy(pass, nets[pick][1], sizeof(pass));
+        strlcpy(ssid, nets[pick].ssid, sizeof(ssid)), strlcpy(pass, nets[pick].pass, sizeof(pass));
         wifi_no_sleep = net_low_latency;
         WiFi.setSleep(!wifi_no_sleep);  // modem sleep on for HTTP & linger; off only during live Gemini streaming
         WiFi.begin(ssid, pass);
@@ -467,10 +548,11 @@ static void net_begin() {
     net_time_set((time_t)t, "USB");
     Serial.println("OK time");
   });
-  oriole_command("wifi", [](const char *a) {  // wifi scan | on | off
+  oriole_command("wifi", [](const char *a) {  // wifi scan | on | off | upsert | rename | remove | clear
     if (!strcmp(a, "scan")) net_scan_cmd();
     else if (!strcmp(a, "on")) net_poke(), Serial.println("OK wifi");
     else if (!strcmp(a, "off")) net_last_ms = millis() - 3600000u, net_poked = false, xTaskNotifyGive(net_task_h), Serial.println("OK wifi");
+    else if (wifi_list_cmd(a)) return;
     else Serial.printf("wifi: %s %s\n", NET_NAME[net_state], net_state == NET_UP ? WiFi.localIP().toString().c_str() : "");
   });
 }

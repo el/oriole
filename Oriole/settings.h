@@ -77,6 +77,35 @@ static void cl_build(CardList &c) {
   cl_mid_icon = oriole_text_mid(ic24, "");
 }
 
+static void cl_resize(CardList &c, int n) {  // update row count on a dynamic CardList, clearing removed items
+  n = constrain(n, 0, CL_MAX);
+  for (int k = n; k < c.n; k++) {
+    c.bg[k].alpha = c.disc[k].alpha = c.icon[k].alpha = c.title[k].alpha = c.sub[k].alpha = 0;
+    oriole_item_commit(c.bg[k]), oriole_item_commit(c.disc[k]), oriole_item_commit(c.icon[k]);
+    oriole_item_commit(c.title[k]), oriole_item_commit(c.sub[k]);
+    for (auto &w : c.wifi[k]) w.alpha = 0, oriole_item_commit(w);
+    for (auto &w : c.drawn[k]) w.alpha = 0, oriole_item_commit(w);
+  }
+  c.n = n;
+  cl_build(c);
+  oriole_list_reset(c.list);
+  c.armed = -1;
+}
+
+static void se_fit(char *dst, size_t cap, const OrioleFont &f, const char *src, float max_w) {
+  strlcpy(dst, src, cap);
+  if (oriole_text_width(f, dst) <= max_w) return;
+  size_t len = strlen(dst);
+  while (len > 1) {
+    len--;
+    if (len + 4 <= cap) {
+      memcpy(dst + len, "...", 4);
+      if (oriole_text_width(f, dst) <= max_w) return;
+    }
+    dst[len] = 0;
+  }
+}
+
 static void cl_enter(CardList &c) {  // from the top
   oriole_list_reset(c.list);
   c.armed = -1;
@@ -208,25 +237,48 @@ static const CardRow DV_ROWS[] = {
 static CardList &dv_list = cl_new("Device", DV_ROWS, sizeof(DV_ROWS) / sizeof(DV_ROWS[0]));
 CL_SCREEN(DEVICE_SCREEN, dv_list);
 
-// ---------- Wi-Fi: what is set and how it is (read once a second); a tap on Status connects now ----------
-static char wi_ssid[36], wi_status[40], wi_signal[32], wi_ip[20], wi_idle[24];
+// ---------- Wi-Fi: status, on-device scan/join, manual entry, and dynamic saved network list ----------
+static char wi_ssid[40], wi_status[40], wi_signal[32], wi_ip[20], wi_idle[24];
+static uint32_t wi_ref_at;
+
+struct WiUi {
+  NetScanAp aps[NET_SCAN_MAX];
+  int ap_n;
+  WifiNet saved[WIFI_MAX];
+  int saved_n;
+  char scan_t[CL_MAX][40], scan_s[CL_MAX][40];
+  char saved_t[WIFI_MAX][40], saved_s[WIFI_MAX][40];
+  char pending_ssid[33];
+  char item_head[36];
+  uint32_t scan_seen, saved_seen;
+  uint8_t saved_st;
+  bool scan_was_busy, scan_joined;
+  int edit_idx;
+  uint32_t remove_at;
+};
+static WiUi &wiu = psram_new<WiUi>();
+
 static void wi_refresh() {
-  static uint32_t at;
-  if (at && millis() - at < 1000) return;
-  at = millis() | 1;
+  if (wi_ref_at && millis() - wi_ref_at < 1000) return;
+  wi_ref_at = millis() | 1;
   {
+    const int n = wifi_list_copy(wiu.saved, WIFI_MAX);
+    wiu.saved_n = n;
+    if (!n) strcpy(wi_ssid, "None saved");
+    else if (n > 1) {
+      char s[24];
+      se_fit(s, sizeof(s), t20, wiu.saved[0].ssid, 150);
+      snprintf(wi_ssid, sizeof(wi_ssid), "%s +%d more", s, n - 1);
+    } else se_fit(wi_ssid, sizeof(wi_ssid), t20, wiu.saved[0].ssid, 260);
     CfgLock l;
-    const int more = (cfg.ssid2[0] != 0) + (cfg.ssid3[0] != 0);
-    if (!*cfg.ssid && !more) strcpy(wi_ssid, "Not set");
-    else snprintf(wi_ssid, sizeof(wi_ssid), more ? "%s and %d more" : "%s", cfg.ssid, more);
     snprintf(wi_idle, sizeof(wi_idle), "%d s without use", cfg.net_idle);
   }
   const uint8_t st = net_state;
   static const char *const ST[] = {"Off (tap to connect)", "Connecting...", "Connected", "Failed (tap to retry)",
-                                   "Set up in the web controller"};
+                                   "Tap Add Wi-Fi above"};
   strlcpy(wi_status, ST[st], sizeof(wi_status));
   if (st == NET_UP) {
-    strlcpy(wi_ssid, WiFi.SSID().c_str(), sizeof(wi_ssid));  // the one in use
+    se_fit(wi_ssid, sizeof(wi_ssid), t20, WiFi.SSID().c_str(), 260);
     const int r = WiFi.RSSI();
     snprintf(wi_signal, sizeof(wi_signal), "%s, %d dBm",
              r >= -55 ? "Excellent" : r >= -67 ? "Good" : r >= -75 ? "Fair" : r >= -85 ? "Weak" : "Very weak", r);
@@ -235,8 +287,204 @@ static void wi_refresh() {
     strcpy(wi_signal, "-"), strcpy(wi_ip, "-");
   }
 }
+
+static CardRow wi_scan_rows[CL_MAX], wi_saved_rows[WIFI_MAX + 2], wi_item_rows[3];
+static CardList &wi_scan_list = cl_new("Add Wi-Fi", wi_scan_rows, 2);
+static CardList &wi_saved_list = cl_new("Saved Wi-Fi", wi_saved_rows, 1);
+static CardList &wi_item_list = cl_new("Wi-Fi", wi_item_rows, 3);
+
+static void wi_open_scan();
+static void wi_open_saved();
+
+static void wi_on_scan_pass(const char *pass) {
+  wifi_list_upsert(wiu.pending_ssid, pass);
+  wi_ref_at = 0;
+  wiu.scan_joined = true;
+}
+
+static void wi_on_manual_pass(const char *pass) {
+  wifi_list_upsert(wiu.pending_ssid, pass);
+  wi_ref_at = 0;
+  wiu.scan_joined = true;
+}
+
+static void wi_on_manual_ssid(const char *ssid) {
+  strlcpy(wiu.pending_ssid, ssid, sizeof(wiu.pending_ssid));
+  kb_open("Password", "", 64, true, wi_on_manual_pass, true);
+}
+
+static void wi_scan_rebuild(bool scanning) {
+  int n = 0;
+  if (scanning) {
+    wi_scan_rows[0] = {nullptr, CL_WIFI, 0x7FCFFF, nullptr, nullptr,
+                       [](int) -> const char * { return "Scanning..."; },
+                       [](int) -> const char * { return "Searching 2.4 GHz..."; }, [](int) {}};
+    n = 1;
+  } else {
+    if (!wiu.ap_n) {
+      wi_scan_rows[0] = {nullptr, nullptr, DIM, nullptr, nullptr,
+                         [](int) -> const char * { return "No networks found"; },
+                         [](int) -> const char * { return "2.4 GHz only"; }, [](int) {}};
+      n = 1;
+    } else {
+      for (int i = 0; i < wiu.ap_n && n < CL_MAX - 2; i++) {
+        const NetScanAp &ap = wiu.aps[i];
+        se_fit(wiu.scan_t[i], sizeof(wiu.scan_t[i]), t24, ap.ssid, 235);
+        const char *q = ap.rssi >= -55 ? "Excellent" : ap.rssi >= -67 ? "Good" : ap.rssi >= -75 ? "Fair" : "Weak";
+        snprintf(wiu.scan_s[i], sizeof(wiu.scan_s[i]), "%s · %s", q, ap.open ? "Open" : "Secured");
+        const uint32_t col = ap.rssi >= -60 ? 0x5CF08A : ap.rssi >= -75 ? 0x7FCFFF : 0xFDD663;
+        wi_scan_rows[n] = {nullptr, CL_WIFI, col, nullptr, nullptr,
+                           [](int k) -> const char * { return wiu.scan_t[k]; },
+                           [](int k) -> const char * { return wiu.scan_s[k]; },
+                           [](int k) {
+                             if (k >= wiu.ap_n) return;
+                             strlcpy(wiu.pending_ssid, wiu.aps[k].ssid, sizeof(wiu.pending_ssid));
+                             if (wiu.aps[k].open) {
+                               wifi_list_upsert(wiu.pending_ssid, "");
+                               wi_ref_at = 0;
+                               oriole_nav_back();
+                             } else {
+                               kb_open("Password", "", 64, true, wi_on_scan_pass, false);
+                             }
+                           }};
+        n++;
+      }
+    }
+    // Scan again row
+    strlcpy(wiu.scan_t[n], "Scan again", sizeof(wiu.scan_t[n]));
+    strlcpy(wiu.scan_s[n], "Refresh nearby networks", sizeof(wiu.scan_s[n]));
+    wi_scan_rows[n] = {nullptr, CL_WIFI, 0x7FCFFF, nullptr, nullptr,
+                       [](int k) -> const char * { return wiu.scan_t[k]; },
+                       [](int k) -> const char * { return wiu.scan_s[k]; },
+                       [](int) {
+                         wiu.scan_was_busy = true;
+                         net_scan_start();
+                         wi_scan_rebuild(true);
+                       }};
+    n++;
+  }
+  // Enter manually row (always available, even while scanning)
+  strlcpy(wiu.scan_t[n], "Enter manually", sizeof(wiu.scan_t[n]));
+  strlcpy(wiu.scan_s[n], "Type network name", sizeof(wiu.scan_s[n]));
+  wi_scan_rows[n] = {nullptr, "\uf067", 0xA8C7FA, nullptr, nullptr,
+                     [](int k) -> const char * { return wiu.scan_t[k]; },
+                     [](int k) -> const char * { return wiu.scan_s[k]; },
+                     [](int) { kb_open("Wi-Fi name", "", 32, false, wi_on_manual_ssid, false); }};
+  n++;
+  cl_resize(wi_scan_list, n);
+}
+
+static void wi_scan_enter() {
+  wiu.scan_joined = false;
+  wiu.scan_seen = net_scan_ver;
+  wiu.scan_was_busy = true;
+  net_scan_start();
+  wi_scan_rebuild(true);
+  cl_enter(wi_scan_list);
+}
+
+static void wi_scan_update(float dt) {
+  if (wiu.scan_joined) {
+    wiu.scan_joined = false;
+    oriole_nav_back();
+    return;
+  }
+  if (!net_scan_busy && (net_scan_ver != wiu.scan_seen || wiu.scan_was_busy)) {
+    wiu.scan_seen = net_scan_ver;
+    wiu.scan_was_busy = false;
+    wiu.ap_n = net_scan_copy(wiu.aps, NET_SCAN_MAX);
+    wi_scan_rebuild(false);
+  }
+  cl_update(wi_scan_list, dt);
+}
+
+static const OrioleScreen WIFI_SCAN_SCREEN = {
+    wi_scan_enter, wi_scan_update, [](const OrioleView &v) { cl_layout(wi_scan_list, v); },
+    [] { cl_draw(wi_scan_list); }, false, ORIOLE_HOME_BOTH};
+
+static void wi_on_item_pass(const char *pass) {
+  if (wiu.edit_idx < 0 || wiu.edit_idx >= wiu.saved_n) return;
+  wifi_list_update(wiu.edit_idx, wiu.saved[wiu.edit_idx].ssid, pass);
+  wiu.saved_n = wifi_list_copy(wiu.saved, WIFI_MAX);
+  wi_ref_at = 0;
+}
+
+static void wi_on_item_ssid(const char *ssid) {
+  if (wiu.edit_idx < 0 || wiu.edit_idx >= wiu.saved_n) return;
+  wifi_list_update(wiu.edit_idx, ssid, wiu.saved[wiu.edit_idx].pass);
+  wiu.saved_n = wifi_list_copy(wiu.saved, WIFI_MAX);
+  wi_ref_at = 0;
+  se_fit(wiu.item_head, sizeof(wiu.item_head), t_title, ssid, 320);
+  wi_item_list.mid_head = oriole_text_mid(t_title, wi_item_list.head);
+}
+
+static void wi_item_enter() {
+  wiu.remove_at = 0;
+  wiu.saved_n = wifi_list_copy(wiu.saved, WIFI_MAX);
+  const char *s = (wiu.edit_idx >= 0 && wiu.edit_idx < wiu.saved_n) ? wiu.saved[wiu.edit_idx].ssid : "Wi-Fi";
+  se_fit(wiu.item_head, sizeof(wiu.item_head), t_title, s, 320);
+  wi_item_list.head = wiu.item_head;
+  wi_item_list.mid_head = oriole_text_mid(t_title, wi_item_list.head);
+  cl_enter(wi_item_list);
+}
+
+static const OrioleScreen WIFI_ITEM_SCREEN = {
+    wi_item_enter, [](float dt) { cl_update(wi_item_list, dt); },
+    [](const OrioleView &v) { cl_layout(wi_item_list, v); }, [] { cl_draw(wi_item_list); }, false, ORIOLE_HOME_BOTH};
+
+static void wi_saved_rebuild() {
+  wiu.saved_seen = wifi_list_ver;
+  wiu.saved_st = net_state;
+  wiu.saved_n = wifi_list_copy(wiu.saved, WIFI_MAX);
+  const bool up = net_state == NET_UP;
+  String cur = up ? WiFi.SSID() : String();
+  int n = 0;
+  for (int i = 0; i < wiu.saved_n; i++) {
+    const WifiNet &w = wiu.saved[i];
+    se_fit(wiu.saved_t[i], sizeof(wiu.saved_t[i]), t24, w.ssid, 235);
+    const bool conn = up && cur == w.ssid;
+    if (conn) strcpy(wiu.saved_s[i], "Connected");
+    else strcpy(wiu.saved_s[i], w.pass[0] ? "Saved · tap to edit" : "Open · tap to edit");
+    wi_saved_rows[n++] = {nullptr, CL_WIFI, conn ? 0x5CF08Au : 0x7FCFFFu, nullptr, nullptr,
+                          [](int k) -> const char * { return wiu.saved_t[k]; },
+                          [](int k) -> const char * { return wiu.saved_s[k]; },
+                          [](int k) {
+                            wiu.edit_idx = k;
+                            oriole_nav_open(WIFI_ITEM_SCREEN);
+                          }};
+  }
+  if (wiu.saved_n < WIFI_MAX) {
+    wi_saved_rows[n++] = {"Add Wi-Fi", "\uf067", 0x7FCFFF, [] { return "Scan nearby or type name"; },
+                          [] { wi_open_scan(); }};
+  }
+  cl_resize(wi_saved_list, n);
+}
+
+static void wi_saved_enter() {
+  wi_saved_rebuild();
+  cl_enter(wi_saved_list);
+}
+
+static void wi_saved_update(float dt) {
+  if (wifi_list_ver != wiu.saved_seen || net_state != wiu.saved_st) wi_saved_rebuild();
+  cl_update(wi_saved_list, dt);
+}
+
+static const OrioleScreen WIFI_SAVED_SCREEN = {
+    wi_saved_enter, wi_saved_update, [](const OrioleView &v) { cl_layout(wi_saved_list, v); },
+    [] { cl_draw(wi_saved_list); }, false, ORIOLE_HOME_BOTH};
+
+static void wi_open_scan() {
+  oriole_nav_open(WIFI_SCAN_SCREEN);
+}
+
+static void wi_open_saved() {
+  oriole_nav_open(WIFI_SAVED_SCREEN);
+}
+
 static const CardRow WI_ROWS[] = {
-    {"Network", nullptr, SE_VALUE, [] { return wi_refresh(), (const char *)wi_ssid; }, [] {}},
+    {"Add Wi-Fi", "\uf067", 0x7FCFFF, [] { return "Scan nearby or type name"; }, [] { wi_open_scan(); }},
+    {"Saved networks", CL_WIFI, 0xA8C7FA, [] { return wi_refresh(), (const char *)wi_ssid; }, [] { wi_open_saved(); }},
     {"Status", nullptr, SE_VALUE, [] { return wi_refresh(), (const char *)wi_status; },
      [] {
        if (net_state != NET_UP && net_state != NET_NO_SSID) net_poke();
@@ -247,6 +495,168 @@ static const CardRow WI_ROWS[] = {
 };
 static CardList &wi_list = cl_new("Wi-Fi", WI_ROWS, sizeof(WI_ROWS) / sizeof(WI_ROWS[0]));
 CL_SCREEN(WIFI_SCREEN, wi_list);
+
+// ---------- Weather settings: °F/°C units and dynamic list of locations (add, edit, make primary, remove) ----------
+struct WxSetUi {
+  char names[WX_PAGES][48];
+  char disp[WX_PAGES][40];
+  int n;
+  int edit_idx;
+  char city_head[36];
+  uint32_t rm_at;
+  bool dirty;
+};
+static WxSetUi &wxsu = psram_new<WxSetUi>();
+
+static CardRow wxs_rows[WX_PAGES + 2], wxc_rows[3];
+static CardList &wxs_list = cl_new("Weather", wxs_rows, 2);
+static CardList &wxc_list = cl_new("Location", wxc_rows, 3);
+
+static void wxs_load() {
+  char raw[sizeof(cfg.cities)];
+  {
+    CfgLock l;
+    strlcpy(raw, cfg.cities, sizeof(raw));
+  }
+  wxsu.n = 0;
+  for (char *p = raw; *p && wxsu.n < WX_PAGES;) {
+    char *sep = strchr(p, ';');
+    if (sep) *sep = 0;
+    while (*p == ' ') p++;
+    size_t len = strlen(p);
+    while (len && p[len - 1] == ' ') p[--len] = 0;
+    if (len) strlcpy(wxsu.names[wxsu.n++], p, sizeof(wxsu.names[0]));
+    if (!sep) break;
+    p = sep + 1;
+  }
+}
+
+static void wxs_save() {
+  char out[sizeof(cfg.cities)] = "";
+  for (int i = 0; i < wxsu.n; i++) {
+    if (i) strlcat(out, ";", sizeof(out));
+    strlcat(out, wxsu.names[i], sizeof(out));
+  }
+  cfg_ui_set_str("wx_cities", out);
+  wxsu.dirty = true;
+}
+
+static void wxs_rebuild();
+static void wxc_open(int idx);
+
+static void wxs_on_add(const char *city) {
+  if (wxsu.n >= WX_PAGES) return;
+  char c[48];
+  strlcpy(c, city, sizeof(c));
+  wx_trim(c);
+  if (!c[0]) return;
+  strlcpy(wxsu.names[wxsu.n++], c, sizeof(wxsu.names[0]));
+  wxs_save();
+}
+
+static void wxs_on_rename(const char *city) {
+  if (wxsu.edit_idx < 0 || wxsu.edit_idx >= wxsu.n) return;
+  char c[48];
+  strlcpy(c, city, sizeof(c));
+  wx_trim(c);
+  if (!c[0]) return;
+  strlcpy(wxsu.names[wxsu.edit_idx], c, sizeof(wxsu.names[0]));
+  se_fit(wxsu.city_head, sizeof(wxsu.city_head), t_title, c, 320);
+  wxc_list.mid_head = oriole_text_mid(t_title, wxc_list.head);
+  wxs_save();
+}
+
+static void wxc_rebuild() {
+  int n = 0;
+  wxc_rows[n++] = {"Edit location", nullptr, SE_VALUE, [] { return "Type a new name or lat,lon"; },
+                   [] { kb_open("Location", wxsu.names[wxsu.edit_idx], 40, false, wxs_on_rename, false); }};
+  if (wxsu.edit_idx > 0) {
+    wxc_rows[n++] = {"Make primary", nullptr, SE_VALUE, [] { return "Show on the clock face"; },
+                     [] {
+                       char tmp[48];
+                       strlcpy(tmp, wxsu.names[wxsu.edit_idx], sizeof(tmp));
+                       for (int i = wxsu.edit_idx; i > 0; i--)
+                         strlcpy(wxsu.names[i], wxsu.names[i - 1], sizeof(wxsu.names[0]));
+                       strlcpy(wxsu.names[0], tmp, sizeof(wxsu.names[0]));
+                       wxs_save();
+                       oriole_nav_back();
+                     }};
+  }
+  wxc_rows[n++] = {"Remove location", nullptr, 0xF2B8B5,
+                   [] { return wxsu.rm_at && millis() - wxsu.rm_at < 3000 ? "Tap again to remove" : "Delete from weather list"; },
+                   [] {
+                     if (wxsu.rm_at && millis() - wxsu.rm_at < 3000) {
+                       for (int i = wxsu.edit_idx; i + 1 < wxsu.n; i++)
+                         strlcpy(wxsu.names[i], wxsu.names[i + 1], sizeof(wxsu.names[0]));
+                       wxsu.n--;
+                       wxs_save();
+                       oriole_nav_back();
+                     } else {
+                       wxsu.rm_at = millis() | 1;
+                     }
+                   }};
+  cl_resize(wxc_list, n);
+}
+
+static void wxc_enter() {
+  wxsu.rm_at = 0;
+  se_fit(wxsu.city_head, sizeof(wxsu.city_head), t_title, wxsu.names[wxsu.edit_idx], 320);
+  wxc_list.head = wxsu.city_head;
+  wxc_list.mid_head = oriole_text_mid(t_title, wxc_list.head);
+  wxc_rebuild();
+  cl_enter(wxc_list);
+}
+
+static const OrioleScreen WEATHER_CITY_SCREEN = {
+    wxc_enter, [](float dt) { cl_update(wxc_list, dt); },
+    [](const OrioleView &v) { cl_layout(wxc_list, v); }, [] { cl_draw(wxc_list); }, false, ORIOLE_HOME_BOTH};
+
+static void wxc_open(int idx) {
+  wxsu.edit_idx = idx;
+  oriole_nav_open(WEATHER_CITY_SCREEN);
+}
+
+static void wxs_rebuild() {
+  int n = 0;
+  wxs_rows[n++] = {"Units", nullptr, SE_VALUE, [] { return cfg.fahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)"; },
+                   [] { cfg_ui_set("wx_fahrenheit", !cfg.fahrenheit); }};
+  for (int i = 0; i < wxsu.n; i++) {
+    se_fit(wxsu.disp[i], sizeof(wxsu.disp[i]), t24, wxsu.names[i], 280);
+    wxs_rows[n++] = {nullptr, nullptr, SE_VALUE, nullptr, nullptr,
+                     [](int k) -> const char * { return wxsu.disp[k - 1]; },
+                     [](int k) -> const char * { return k == 1 ? "Primary (clock face)" : "Tap to edit or remove"; },
+                     [](int k) { wxc_open(k - 1); }};
+  }
+  if (wxsu.n < WX_PAGES) {
+    wxs_rows[n++] = {"Add location", "\uf067", 0xFFB030, [] { return "City name or lat,lon"; },
+                     [] { kb_open("Add location", "", 40, false, wxs_on_add, false); }};
+  }
+  cl_resize(wxs_list, n);
+}
+
+static void wxs_enter() {
+  wxsu.dirty = false;
+  wxs_load();
+  wxs_rebuild();
+  cl_enter(wxs_list);
+}
+
+static void wxs_update(float dt) {
+  if (wxsu.dirty) {
+    wxsu.dirty = false;
+    wxs_load();
+    wxs_rebuild();
+  }
+  cl_update(wxs_list, dt);
+}
+
+static const OrioleScreen WEATHER_SET_SCREEN = {
+    wxs_enter, wxs_update, [](const OrioleView &v) { cl_layout(wxs_list, v); },
+    [] { cl_draw(wxs_list); }, false, ORIOLE_HOME_BOTH};
+
+static void wxs_open() {
+  oriole_nav_open(WEATHER_SET_SCREEN);
+}
 
 // ---------- Assistant: Gemini's voice, the language of the replies, Google Search (in flash; the next session uses them) ----------
 static const char *const AS_VOICE[] = {"Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"};
@@ -327,14 +737,37 @@ static const CardRow SE_ROWS[] = {
     {"Gemini", IC_GEMINI, 0xA8C7FA, [] { return "voice, language"; }, [] { oriole_nav_open(ASSISTANT_SET_SCREEN); }},
     {"Bluetooth", CL_BT, 0x8AB4F8, [] { return bt_state == BT_READY ? "Phone connected" : "Phone notifications"; },
      [] { oriole_nav_open(BT_SCREEN); }},
-    {"Wi-Fi", CL_WIFI, 0x7FCFFF, [] { return "network and status"; }, [] { oriole_nav_open(WIFI_SCREEN); }},
+    {"Wi-Fi", CL_WIFI, 0x7FCFFF, [] { return "scan, saved, status"; }, [] { oriole_nav_open(WIFI_SCREEN); }},
+    {"Weather", "", 0xFFB030, [] { return "units and locations"; }, [] { wxs_open(); }},
     {"Battery", "", 0x5CF08A, [] { return "level and history"; }, [] { oriole_nav_open(BATTERY_SCREEN); }},
     {"Device", "", 0xC9B6FF, [] { return "restart, turn off"; }, [] { oriole_nav_open(DEVICE_SCREEN); }},
 };
 static CardList &se_list = cl_new("Settings", SE_ROWS, sizeof(SE_ROWS) / sizeof(SE_ROWS[0]));
 
 static void settings_build() {
+  wi_item_rows[0] = {"Edit password", nullptr, SE_VALUE, [] { return "Enter new password"; },
+                     [] {
+                       if (wiu.edit_idx < 0 || wiu.edit_idx >= wiu.saved_n) return;
+                       kb_open("Password", wiu.saved[wiu.edit_idx].pass, 64, true, wi_on_item_pass, true);
+                     }};
+  wi_item_rows[1] = {"Edit name", nullptr, SE_VALUE, [] { return "Rename network SSID"; },
+                     [] {
+                       if (wiu.edit_idx < 0 || wiu.edit_idx >= wiu.saved_n) return;
+                       kb_open("Wi-Fi name", wiu.saved[wiu.edit_idx].ssid, 32, false, wi_on_item_ssid, false);
+                     }};
+  wi_item_rows[2] = {"Remove network", nullptr, 0xF2B8B5,
+                     [] { return wiu.remove_at && millis() - wiu.remove_at < 3000 ? "Tap again to remove" : "Delete from saved list"; },
+                     [] {
+                       if (wiu.remove_at && millis() - wiu.remove_at < 3000) {
+                         wifi_list_remove(wiu.edit_idx);
+                         wi_ref_at = 0;
+                         oriole_nav_back();
+                       } else {
+                         wiu.remove_at = millis() | 1;
+                       }
+                     }};
   cl_build(se_list), cl_build(wf_list), cl_build(dv_list), cl_build(wi_list), cl_build(asst_list), cl_build(bt_list);
+  cl_build(wi_scan_list), cl_build(wi_saved_list), cl_build(wi_item_list), cl_build(wxs_list), cl_build(wxc_list);
 }
 
 // The device's restart or power-off, from loop(): first everything still waiting is saved

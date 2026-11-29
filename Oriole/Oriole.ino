@@ -315,7 +315,8 @@ static void bt_set_night_pause(bool on);     // ancs.h: pause BLE during Night M
 #include "power.h"      // Always On and sleep: dims to AOD / sleeps after idle timeout
 #include "assistant.h"  // the Assistant screen, push-to-talk on BOOT
 #include "ancs.h"       // iPhone notifications over Bluetooth LE (ANCS)
-#include "settings.h"   // Settings: Watch face, Display, Sound, Assistant, Wi-Fi, Battery, Device; storage in flash
+#include "keyboard.h"   // reusable Wear OS T9 multi-tap keyboard screen
+#include "settings.h"   // Settings: Watch face, Display, Sound, Assistant, Wi-Fi, Weather, Battery, Device; storage in flash
 #include "apps.h"       // Notifications, Music, History, World clock, Timer, Stopwatch; the face's iPhone bits
 #include "games.h"      // Level and the games
 #include "home.h"       // Home Assistant
@@ -401,6 +402,7 @@ void setup() {
   battery_build();
   assistant_build();
   sound_build();
+  keyboard_build();
   settings_build();
   apps_build();
   games_build();

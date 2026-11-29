@@ -277,7 +277,7 @@ static const char *wc_subtitle(int i) {
 }
 static CardRow wc_rows[WX_PAGES];
 static CardList &wc_list = cl_new("World clock", wc_rows, WX_PAGES);
-static const OrioleScreen WORLD_SCREEN = {[] { wc_list.n = max(1, wx_n), cl_enter(wc_list); },
+static const OrioleScreen WORLD_SCREEN = {[] { cl_resize(wc_list, max(1, wx_n)), cl_enter(wc_list); },
                                         [](float dt) { cl_update(wc_list, dt); },
                                         [](const OrioleView &v) { cl_layout(wc_list, v); }, [] { cl_draw(wc_list); },
                                         false, ORIOLE_HOME_BOTH};

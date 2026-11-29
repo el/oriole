@@ -22,7 +22,7 @@
 #define WX_WHITE 0xF9F9F9
 #define WX_LO 0xA2A2A2   // today's low: gray
 #define WX_PILL 0x2E3132 // the hourly pill
-#define WX_PAGES 4
+#define WX_PAGES 12
 #define WX_HOURS 3
 
 enum : uint8_t { WX_PARTLY, WX_SUN, WX_CLOUD, WX_RAIN };
@@ -468,7 +468,7 @@ static bool wx_forecast(const WxCity &c, WxDay &d, bool first, char *buf, int ca
 
 static bool wx_update(bool have_net) {
   // The cities from the setting; a changed name is looked up again
-  char list[160];
+  char list[sizeof(cfg.cities)];
   {
     CfgLock l;
     strlcpy(list, cfg.cities, sizeof(list));
@@ -482,7 +482,8 @@ static bool wx_update(bool have_net) {
   }
   if (!n) n = 1, strcpy(wx_cities[0].query, ""), strcpy(wx_cities[0].name, "Set a city"), wx_cities[0].geo = false;
   static char *buf = (char *)heap_caps_malloc(24 * 1024, MALLOC_CAP_SPIRAM);
-  WxDay d[WX_PAGES] = {};
+  static WxDay d[WX_PAGES];
+  memset(d, 0, sizeof(d));
   bool ok[WX_PAGES] = {}, any = false;
   if (buf && *wx_cities[0].query && have_net) {
     for (int i = 0; i < n; i++) {

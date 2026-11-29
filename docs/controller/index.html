@@ -92,6 +92,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .tile-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); }
 .tile-row .name { flex: 1; font-size: 14px; }
 .tile-row button { padding: 3px 10px; font-size: 13px; }
+.dyn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dyn-row input { flex: 1 1 140px; }
+.dyn-row button { padding: 6px 10px; font-size: 13px; flex-shrink: 0; }
+.dyn-row button.rm { color: var(--err); }
+.list-add { margin-top: 8px; display: flex; justify-content: flex-start; }
 </style>
 </head>
 <body>
@@ -121,27 +126,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="wifi">
       <h2>Wi-Fi</h2>
-      <p class="sub">The device turns Wi-Fi on only while it needs it (assistant, weather, time) and off when idle. 2.4 GHz networks only. With more than one network set, it uses the strongest one in range.</p>
-      <div class="grid">
-        <label>Network (SSID)
-          <input type="text" data-key="wifi_ssid" list="ssids" autocomplete="off" spellcheck="false">
-          <datalist id="ssids"></datalist>
-        </label>
-        <label>Password
-          <input type="password" data-key="wifi_pass" data-secret autocomplete="new-password" placeholder="unchanged">
-        </label>
-        <label>Network 2 (optional)
-          <input type="text" data-key="wifi_ssid2" list="ssids" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Password 2
-          <input type="password" data-key="wifi_pass2" data-secret autocomplete="new-password" placeholder="unchanged">
-        </label>
-        <label>Network 3 (optional)
-          <input type="text" data-key="wifi_ssid3" list="ssids" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Password 3
-          <input type="password" data-key="wifi_pass3" data-secret autocomplete="new-password" placeholder="unchanged">
-        </label>
+      <p class="sub">The device turns Wi-Fi on only while it needs it (assistant, weather, time) and off when idle. 2.4 GHz networks only. With multiple networks saved, it uses the strongest one in range.</p>
+      <datalist id="ssids"></datalist>
+      <div class="tile-list" id="wifi-list"></div>
+      <div class="list-add"><button type="button" id="btn-add-wifi">+ Add network</button></div>
+      <div class="grid" style="margin-top:12px">
         <label>Turn off after idle (seconds)
           <input type="number" data-key="net_idle" min="10" max="3600">
         </label>
@@ -223,12 +212,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
     <section class="card" data-section="weather">
       <h2>Weather</h2>
-      <p class="sub">Up to four places, from Open-Meteo. “City”, “City, Country” or “latitude, longitude”. The first one is on the clock face.</p>
-      <div class="grid">
-        <label>Place 1 <input type="text" data-city="0" spellcheck="false"></label>
-        <label>Place 2 <input type="text" data-city="1" spellcheck="false"></label>
-        <label>Place 3 <input type="text" data-city="2" spellcheck="false"></label>
-        <label>Place 4 <input type="text" data-city="3" spellcheck="false"></label>
+      <p class="sub">Locations from Open-Meteo (“City”, “City, Country” or “latitude, longitude”). The first location appears on the clock face.</p>
+      <div class="tile-list" id="city-list"></div>
+      <div class="list-add"><button type="button" id="btn-add-city">+ Add location</button></div>
+      <div class="grid" style="margin-top:12px">
         <label>Update every (minutes) <input type="number" data-key="wx_every" min="10" max="360"></label>
         <label class="check"><input type="checkbox" data-key="wx_fahrenheit"> Fahrenheit</label>
       </div>
@@ -800,6 +787,74 @@ function renderTiles() {
 }
 renderTiles();
 
+const escAttr = s => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+// Dynamic Wi-Fi networks list (up to 12 networks)
+let wifiRows = [];
+let wifiDirty = false;
+function renderWifi() {
+  const box = $('#wifi-list');
+  if (!box) return;
+  if (!wifiRows.length) {
+    box.innerHTML = `<div class="hint" style="padding:4px 2px">No networks saved. Click “+ Add network” or “Scan networks”.</div>`;
+    return;
+  }
+  box.innerHTML = wifiRows.map((w, i) => `
+    <div class="tile-row dyn-row">
+      <input type="text" data-wf-ssid="${i}" list="ssids" autocomplete="off" spellcheck="false" placeholder="Network (SSID)" value="${escAttr(w.ssid)}">
+      <input type="password" data-wf-pass="${i}" autocomplete="new-password" placeholder="${w.passSet ? 'set — leave empty to keep' : 'password (optional)'}" value="${escAttr(w.pass)}">
+      <button type="button" class="rm" data-wf-rm="${i}" title="Remove">✕</button>
+    </div>`).join('');
+  for (const el of $$('[data-wf-ssid]', box)) el.oninput = () => { wifiRows[+el.dataset.wfSsid].ssid = el.value; wifiDirty = true; };
+  for (const el of $$('[data-wf-pass]', box)) el.oninput = () => { wifiRows[+el.dataset.wfPass].pass = el.value; wifiDirty = true; };
+  for (const el of $$('[data-wf-rm]', box)) el.onclick = () => { wifiRows.splice(+el.dataset.wfRm, 1); wifiDirty = true; renderWifi(); };
+}
+$('#btn-add-wifi').onclick = () => {
+  if (wifiRows.length >= 12) return toast('Up to 12 Wi-Fi networks supported');
+  wifiRows.push({ origSsid: '', ssid: '', pass: '', passSet: false });
+  wifiDirty = true;
+  renderWifi();
+  $(`[data-wf-ssid="${wifiRows.length - 1}"]`)?.focus();
+};
+renderWifi();
+
+// Dynamic Weather locations list (up to 12 locations)
+let cityRows = [];
+let citiesDirty = false;
+function renderCities() {
+  const box = $('#city-list');
+  if (!box) return;
+  if (!cityRows.length) {
+    box.innerHTML = `<div class="hint" style="padding:4px 2px">No locations added. Click “+ Add location”.</div>`;
+    return;
+  }
+  box.innerHTML = cityRows.map((c, i) => `
+    <div class="tile-row dyn-row">
+      <input type="text" data-city-idx="${i}" spellcheck="false" placeholder="${i === 0 ? 'Primary location (clock face)' : 'City or lat, lon'}" value="${escAttr(c)}">
+      <button type="button" data-city-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
+      <button type="button" data-city-dn="${i}" ${i === cityRows.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+      <button type="button" class="rm" data-city-rm="${i}" title="Remove">✕</button>
+    </div>`).join('');
+  for (const el of $$('[data-city-idx]', box)) el.oninput = () => { cityRows[+el.dataset.cityIdx] = el.value; citiesDirty = true; };
+  for (const el of $$('[data-city-up]', box)) el.onclick = () => {
+    const i = +el.dataset.cityUp; if (i <= 0) return;
+    [cityRows[i - 1], cityRows[i]] = [cityRows[i], cityRows[i - 1]]; citiesDirty = true; renderCities();
+  };
+  for (const el of $$('[data-city-dn]', box)) el.onclick = () => {
+    const i = +el.dataset.cityDn; if (i >= cityRows.length - 1) return;
+    [cityRows[i + 1], cityRows[i]] = [cityRows[i], cityRows[i + 1]]; citiesDirty = true; renderCities();
+  };
+  for (const el of $$('[data-city-rm]', box)) el.onclick = () => { cityRows.splice(+el.dataset.cityRm, 1); citiesDirty = true; renderCities(); };
+}
+$('#btn-add-city').onclick = () => {
+  if (cityRows.length >= 12) return toast('Up to 12 weather locations supported');
+  cityRows.push('');
+  citiesDirty = true;
+  renderCities();
+  $(`[data-city-idx="${cityRows.length - 1}"]`)?.focus();
+};
+renderCities();
+
 function fillForm() {
   for (const el of $$('[data-key]')) {
     const k = el.dataset.key;
@@ -815,8 +870,21 @@ function fillForm() {
     else el.value = cfg[k];
     if (el.type === 'range') el.nextElementSibling.value = el.value;
   }
-  const cities = (cfg.wx_cities || '').split(';');
-  for (const el of $$('[data-city]')) if (!el.dataset.dirty) el.value = (cities[+el.dataset.city] || '').trim();
+  if (!wifiDirty) {
+    if (Array.isArray(cfg.wifi_nets)) {
+      wifiRows = cfg.wifi_nets.map(n => ({ origSsid: n.ssid, ssid: n.ssid, pass: '', passSet: !!n.pass_set }));
+    } else {
+      const legacy = [];
+      for (const [sk, pk] of [['wifi_ssid', 'wifi_pass_set'], ['wifi_ssid2', 'wifi_pass2_set'], ['wifi_ssid3', 'wifi_pass3_set']])
+        if (cfg[sk]) legacy.push({ origSsid: cfg[sk], ssid: cfg[sk], pass: '', passSet: !!cfg[pk] });
+      wifiRows = legacy;
+    }
+    renderWifi();
+  }
+  if (!citiesDirty) {
+    cityRows = (cfg.wx_cities || '').split(';').map(s => s.trim()).filter(Boolean);
+    renderCities();
+  }
   const dials = (cfg.face_dials || '0,1,2').split(',');
   for (const el of $$('[data-dial]')) if (!el.dataset.dirty) el.value = (dials[+el.dataset.dial] ?? el.dataset.dial).trim();
   if (!tilesDirty && typeof cfg.tiles === 'string') {
@@ -845,7 +913,7 @@ function valueOf(el) {
   return el.value;
 }
 function escapeValue(v) { return String(v).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n'); }
-function save(section) {
+async function save(section) {
   if (!writer) return toast('Connect the device first');
   const card = $(`[data-section="${section}"]`);
   const changes = [];
@@ -855,9 +923,39 @@ function save(section) {
     const old = cfg[k] === true ? '1' : cfg[k] === false ? '0' : String(cfg[k] ?? '');
     if (v !== old) changes.push([k, v]);
   }
+  let wifiSent = false;
+  if (section === 'wifi' && wifiDirty) {
+    const clean = wifiRows.map(w => ({ ...w, ssid: w.ssid.replace(/[\t\r\n]/g, '').trim(), pass: w.pass.replace(/[\t\r\n]/g, '') })).filter(w => w.ssid);
+    if (Array.isArray(cfg.wifi_nets)) {
+      const keptOrig = new Set(clean.map(w => w.origSsid).filter(Boolean));
+      for (const old of cfg.wifi_nets) {
+        if (!keptOrig.has(old.ssid)) { await send(`wifi remove ${old.ssid}`); await sleep(40); wifiSent = true; }
+      }
+      for (const w of clean) {
+        if (w.origSsid && w.origSsid !== w.ssid && !w.pass) {
+          await send(`wifi rename ${w.origSsid}\t${w.ssid}`); await sleep(40); wifiSent = true;
+        } else if (w.origSsid && w.origSsid !== w.ssid && w.pass) {
+          await send(`wifi remove ${w.origSsid}`); await sleep(40);
+          await send(`wifi upsert ${w.ssid}\t${w.pass}`); await sleep(40); wifiSent = true;
+        } else if (!w.origSsid || w.pass) {
+          await send(w.pass ? `wifi upsert ${w.ssid}\t${w.pass}` : `wifi upsert ${w.ssid}\t`); await sleep(40); wifiSent = true;
+        }
+      }
+    } else {
+      const keys = [['wifi_ssid', 'wifi_pass'], ['wifi_ssid2', 'wifi_pass2'], ['wifi_ssid3', 'wifi_pass3']];
+      for (let i = 0; i < 3; i++) {
+        const w = clean[i];
+        changes.push([keys[i][0], w ? w.ssid : '']);
+        if (w && w.pass) changes.push([keys[i][1], w.pass]);
+        else if (!w) changes.push([keys[i][1], '']);
+      }
+    }
+    wifiDirty = false;
+  }
   if (section === 'weather') {
-    const v = $$('[data-city]').map(e => e.value.replace(/;/g, ',').trim()).filter(Boolean).join(';');
+    const v = cityRows.map(s => s.replace(/;/g, ',').trim()).filter(Boolean).join(';');
     if (v !== (cfg.wx_cities || '')) changes.push(['wx_cities', v]);
+    citiesDirty = false;
   }
   if (section === 'clock') {
     const d = [0, 1, 2].map(i => $(`[data-dial="${i}"]`)?.value ?? String(i)).join(',');
@@ -868,9 +966,10 @@ function save(section) {
     if (v && v !== (cfg.tiles || '')) changes.push(['tiles', v]);
     tilesDirty = false;
   }
-  for (const el of $$('[data-key],[data-city],[data-dial]', card)) el.removeAttribute('data-dirty');
-  if (!changes.length) return toast('Nothing changed');
-  for (const [k, v] of changes) { savedKeys.add(k); send(`set ${k} ${escapeValue(v)}`); }
+  for (const el of $$('[data-key],[data-dial]', card)) el.removeAttribute('data-dirty');
+  if (!changes.length && !wifiSent) return toast('Nothing changed');
+  for (const [k, v] of changes) { savedKeys.add(k); await send(`set ${k} ${escapeValue(v)}`); await sleep(35); }
+  if (wifiSent) { toast('Wi-Fi networks saved'); setTimeout(() => send('cfg', true), 250); }
 }
 for (const b of $$('[data-save]')) b.onclick = () => save(b.dataset.save);
 for (const b of $$('[data-cmd]')) b.onclick = () => {
@@ -918,16 +1017,30 @@ $('#restore-file').onchange = async e => {
     const raw = JSON.parse(await file.text());
     const settings = raw.settings || raw;
     if (!settings || typeof settings !== 'object') throw new Error('Invalid backup file');
-    const entries = Object.entries(settings).filter(([k, v]) => !k.endsWith('_set') && v !== null && v !== undefined && v !== '');
-    if (!entries.length) return toast('Backup file has no settings');
-    if (!confirm(`Restore ${entries.length} settings to Oriole?`)) return;
+    const hasWifiNets = Array.isArray(settings.wifi_nets);
+    const entries = Object.entries(settings).filter(([k, v]) =>
+      !k.endsWith('_set') && k !== 'wifi_nets' && !(hasWifiNets && /^wifi_(ssid|pass)[23]?$/.test(k)) &&
+      v !== null && v !== undefined && v !== '');
+    const totalCount = entries.length + (hasWifiNets ? settings.wifi_nets.length : 0);
+    if (!totalCount) return toast('Backup file has no settings');
+    if (!confirm(`Restore ${totalCount} settings to Oriole?`)) return;
+    if (hasWifiNets) {
+      await send('wifi clear', true);
+      await sleep(40);
+      for (const n of settings.wifi_nets) {
+        if (!n || !n.ssid) continue;
+        await send(`wifi upsert ${String(n.ssid).replace(/[\t\r\n]/g, '')}\t${String(n.pass ?? '').replace(/[\t\r\n]/g, '')}`, true);
+        await sleep(40);
+      }
+    }
     for (const [k, v] of entries) {
       const val = v === true ? '1' : v === false ? '0' : String(v);
       savedKeys.add(k);
       await send(`set ${k} ${escapeValue(val)}`, true);
       await sleep(35);
     }
-    toast(`Restored ${entries.length} settings`);
+    wifiDirty = false; citiesDirty = false;
+    toast(`Restored ${totalCount} settings`);
     setTimeout(() => send('cfg', true), 400);
   } catch (err) {
     toast('Restore failed: ' + err.message);

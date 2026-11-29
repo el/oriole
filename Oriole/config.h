@@ -22,7 +22,7 @@ struct Cfg {
   char prompt[1200];
   bool search, auto_vad;
   int vol, gain, mic_ch, keep_s;
-  char cities[160], tz[64];
+  char cities[512], tz[64];
   bool fahrenheit, clock24;
   int face_style, face_color;
   char face_dials[16], tiles[64];        // face.h: Modular/Utility dials ("0,1,2"); panels.h: tile order
@@ -109,6 +109,8 @@ static void cfg_apply(const CfgField &f, const char *v) {  // the value into its
   else *(int *)f.p = constrain(atoi(v), f.size_or_min, f.max);
 }
 
+static void wifi_list_load();
+
 static void cfg_load() {
   cfg_mx = xSemaphoreCreateMutex();
   cfg_prefs.begin("hwcfg", false);
@@ -119,6 +121,7 @@ static void cfg_load() {
     else if (f.type == CF_BOOL) *(bool *)f.p = cfg_prefs.getBool(f.name);
     else *(int *)f.p = constrain((int)cfg_prefs.getInt(f.name), f.size_or_min, f.max);
   }
+  wifi_list_load();
 }
 
 // ---------- JSON out: a growing buffer in PSRAM ----------
@@ -173,6 +176,8 @@ struct JBuf {
   }
 };
 
+static void wifi_list_json_locked(JBuf &j, bool include_secrets);
+
 static void cfg_json(JBuf &j, bool include_secrets = false) {
   CfgLock l;
   j.put("{");
@@ -193,6 +198,7 @@ static void cfg_json(JBuf &j, bool include_secrets = false) {
     else if (f.type == CF_BOOL) j.put(*(bool *)f.p ? "true" : "false");
     else j.f("%d", *(int *)f.p);
   }
+  wifi_list_json_locked(j, include_secrets);
   j.put("}");
 }
 
@@ -217,6 +223,8 @@ static void cfg_save(const CfgField &f) {  // into flash, then the app reacts; f
   cfg_changed(f.name);
 }
 
+static void wifi_list_sync_from_legacy();
+
 static void cmd_set(const char *args) {
   static char name[24];
   static char *val = (char *)heap_caps_malloc(1300, MALLOC_CAP_SPIRAM);  // a prompt can be long
@@ -236,8 +244,275 @@ static void cmd_set(const char *args) {
     CfgLock l;  // short: other tasks copy settings under it (the flash write below can take tens of ms)
     cfg_apply(*f, val);
   }
+  if (!strncmp(name, "wifi_", 5)) wifi_list_sync_from_legacy();
   cfg_save(*f);
   Serial.printf("OK %s\n", name);
+}
+
+// ---------- Dynamic Wi-Fi network list (stored in NVS "wifi_list", mirrored into legacy wifi_ssid..3 for controller) ----------
+#define WIFI_MAX 12
+struct WifiNet {
+  char ssid[33];
+  char pass[65];
+};
+struct WifiStore {
+  WifiNet net[WIFI_MAX];
+  int n;
+  char raw[WIFI_MAX * 100 + 4];  // serialization scratch in PSRAM
+};
+static WifiStore &wifi_store = psram_new<WifiStore>();
+static volatile uint32_t wifi_list_ver;
+static volatile bool wifi_list_dirty;
+static volatile uint32_t wifi_list_dirty_at;
+
+static void wifi_list_mirror_locked() {  // caller holds CfgLock
+  char *S[3] = {cfg.ssid, cfg.ssid2, cfg.ssid3};
+  char *P[3] = {cfg.pass, cfg.pass2, cfg.pass3};
+  for (int i = 0; i < 3; i++) {
+    if (i < wifi_store.n) {
+      strlcpy(S[i], wifi_store.net[i].ssid, 33);
+      strlcpy(P[i], wifi_store.net[i].pass, 65);
+    } else {
+      S[i][0] = 0, P[i][0] = 0;
+    }
+  }
+}
+
+static void wifi_list_save_nvs() {  // from loop() only
+  {
+    CfgLock l;
+    char *o = wifi_store.raw;
+    size_t cap = sizeof(wifi_store.raw), pos = 0;
+    o[0] = 0;
+    for (int i = 0; i < wifi_store.n; i++) {
+      const int k = snprintf(o + pos, cap - pos, "%s\x1f%s\x1e", wifi_store.net[i].ssid, wifi_store.net[i].pass);
+      if (k > 0 && pos + (size_t)k < cap) pos += (size_t)k;
+    }
+    wifi_list_mirror_locked();
+  }
+  cfg_prefs.putString("wifi_list", wifi_store.raw);
+  // Mirror top 3 into legacy NVS keys so the web controller stays in sync
+  const char *SK[3] = {"wifi_ssid", "wifi_ssid2", "wifi_ssid3"};
+  const char *PK[3] = {"wifi_pass", "wifi_pass2", "wifi_pass3"};
+  const char *SV[3] = {cfg.ssid, cfg.ssid2, cfg.ssid3};
+  const char *PV[3] = {cfg.pass, cfg.pass2, cfg.pass3};
+  for (int i = 0; i < 3; i++) cfg_prefs.putString(SK[i], SV[i]), cfg_prefs.putString(PK[i], PV[i]);
+  cfg_ver++;
+  LOG("wifi list saved (%d networks)\n", wifi_store.n);
+  cfg_changed("wifi_ssid");
+}
+
+static void wifi_list_load() {  // called once in cfg_load() before tasks start
+  wifi_store.n = 0;
+  if (cfg_prefs.isKey("wifi_list")) {
+    cfg_prefs.getString("wifi_list", wifi_store.raw, sizeof(wifi_store.raw));
+    for (char *p = wifi_store.raw; *p && wifi_store.n < WIFI_MAX;) {
+      char *rec = strchr(p, '\x1e');
+      if (rec) *rec = 0;
+      char *sep = strchr(p, '\x1f');
+      if (sep) {
+        *sep = 0;
+        if (*p) {
+          WifiNet &w = wifi_store.net[wifi_store.n++];
+          strlcpy(w.ssid, p, sizeof(w.ssid));
+          strlcpy(w.pass, sep + 1, sizeof(w.pass));
+        }
+      }
+      if (!rec) break;
+      p = rec + 1;
+    }
+  }
+  // Migrate any legacy wifi_ssid..3 entries not yet in wifi_list
+  const char *S[3] = {cfg.ssid, cfg.ssid2, cfg.ssid3};
+  const char *P[3] = {cfg.pass, cfg.pass2, cfg.pass3};
+  for (int i = 0; i < 3; i++) {
+    if (!S[i][0]) continue;
+    bool found = false;
+    for (int j = 0; j < wifi_store.n; j++)
+      if (!strcmp(wifi_store.net[j].ssid, S[i])) found = true;
+    if (!found && wifi_store.n < WIFI_MAX) {
+      WifiNet &w = wifi_store.net[wifi_store.n++];
+      strlcpy(w.ssid, S[i], sizeof(w.ssid));
+      strlcpy(w.pass, P[i], sizeof(w.pass));
+    }
+  }
+  wifi_list_ver++;
+}
+
+static void wifi_list_sync_from_legacy() {  // USB `set wifi_*` -> update dynamic list
+  {
+    CfgLock l;
+    const char *S[3] = {cfg.ssid, cfg.ssid2, cfg.ssid3};
+    const char *P[3] = {cfg.pass, cfg.pass2, cfg.pass3};
+    for (int i = 0; i < 3; i++) {
+      if (!S[i][0]) continue;
+      int idx = -1;
+      for (int j = 0; j < wifi_store.n; j++)
+        if (!strcmp(wifi_store.net[j].ssid, S[i])) { idx = j; break; }
+      if (idx >= 0) {
+        strlcpy(wifi_store.net[idx].pass, P[i], sizeof(wifi_store.net[idx].pass));
+      } else if (wifi_store.n < WIFI_MAX) {
+        WifiNet &w = wifi_store.net[wifi_store.n++];
+        strlcpy(w.ssid, S[i], sizeof(w.ssid));
+        strlcpy(w.pass, P[i], sizeof(w.pass));
+      }
+    }
+    wifi_list_ver++;
+  }
+  wifi_list_save_nvs();
+}
+
+static int wifi_list_count() {
+  CfgLock l;
+  return wifi_store.n;
+}
+
+static int wifi_list_copy(WifiNet *out, int cap) {
+  CfgLock l;
+  const int n = min(wifi_store.n, cap);
+  for (int i = 0; i < n; i++) out[i] = wifi_store.net[i];
+  return n;
+}
+
+static void wifi_list_upsert(const char *ssid, const char *pass) {
+  if (!ssid || !*ssid) return;
+  {
+    CfgLock l;
+    int idx = -1;
+    for (int i = 0; i < wifi_store.n; i++)
+      if (!strcmp(wifi_store.net[i].ssid, ssid)) { idx = i; break; }
+    if (idx < 0) {
+      if (wifi_store.n >= WIFI_MAX) return;
+      idx = wifi_store.n++;
+    }
+    strlcpy(wifi_store.net[idx].ssid, ssid, sizeof(wifi_store.net[idx].ssid));
+    strlcpy(wifi_store.net[idx].pass, pass ? pass : "", sizeof(wifi_store.net[idx].pass));
+    wifi_list_mirror_locked();
+    wifi_list_ver++;
+  }
+  wifi_list_dirty = true, wifi_list_dirty_at = millis();
+}
+
+static void wifi_list_update(int idx, const char *ssid, const char *pass) {
+  if (!ssid || !*ssid) return;
+  {
+    CfgLock l;
+    if (idx < 0 || idx >= wifi_store.n) return;
+    strlcpy(wifi_store.net[idx].ssid, ssid, sizeof(wifi_store.net[idx].ssid));
+    strlcpy(wifi_store.net[idx].pass, pass ? pass : "", sizeof(wifi_store.net[idx].pass));
+    wifi_list_mirror_locked();
+    wifi_list_ver++;
+  }
+  wifi_list_dirty = true, wifi_list_dirty_at = millis();
+}
+
+static void wifi_list_remove(int idx) {
+  {
+    CfgLock l;
+    if (idx < 0 || idx >= wifi_store.n) return;
+    for (int i = idx; i + 1 < wifi_store.n; i++) wifi_store.net[i] = wifi_store.net[i + 1];
+    wifi_store.n--;
+    wifi_list_mirror_locked();
+    wifi_list_ver++;
+  }
+  wifi_list_dirty = true, wifi_list_dirty_at = millis();
+}
+
+static void wifi_list_json_locked(JBuf &j, bool include_secrets) {  // caller holds CfgLock
+  j.key("wifi_nets"), j.put("[");
+  for (int i = 0; i < wifi_store.n; i++) {
+    if (i) j.put(",");
+    j.put("{"), j.key("ssid"), j.str(wifi_store.net[i].ssid);
+    if (include_secrets) j.key("pass"), j.str(wifi_store.net[i].pass);
+    else j.key("pass_set"), j.put(wifi_store.net[i].pass[0] ? "true" : "false");
+    j.put("}");
+  }
+  j.put("]");
+}
+
+static bool wifi_list_cmd(const char *a) {  // from loop() via `wifi ...` USB command
+  if (!strncmp(a, "upsert ", 7)) {
+    const char *s = a + 7, *tab = strchr(s, '\t');
+    char ssid[33], pass[65];
+    if (tab) {
+      const size_t n = min<size_t>((size_t)(tab - s), sizeof(ssid) - 1);
+      memcpy(ssid, s, n), ssid[n] = 0;
+      strlcpy(pass, tab + 1, sizeof(pass));
+    } else {
+      strlcpy(ssid, s, sizeof(ssid)), pass[0] = 0;
+    }
+    if (!ssid[0]) return Serial.println("ERR wifi empty ssid"), true;
+    {
+      CfgLock l;
+      int idx = -1;
+      for (int i = 0; i < wifi_store.n; i++)
+        if (!strcmp(wifi_store.net[i].ssid, ssid)) { idx = i; break; }
+      if (idx < 0) {
+        if (wifi_store.n >= WIFI_MAX) return Serial.println("ERR wifi list full"), true;
+        idx = wifi_store.n++;
+        wifi_store.net[idx].pass[0] = 0;
+      }
+      strlcpy(wifi_store.net[idx].ssid, ssid, sizeof(wifi_store.net[idx].ssid));
+      if (tab) strlcpy(wifi_store.net[idx].pass, pass, sizeof(wifi_store.net[idx].pass));
+      wifi_list_mirror_locked();
+      wifi_list_ver++;
+    }
+    wifi_list_save_nvs();
+    Serial.println("OK wifi");
+    return true;
+  }
+  if (!strncmp(a, "rename ", 7)) {
+    const char *s = a + 7, *tab = strchr(s, '\t');
+    if (!tab || !tab[1]) return Serial.println("ERR wifi usage: wifi rename OLD\\tNEW"), true;
+    char old_s[33], new_s[33];
+    const size_t n = min<size_t>((size_t)(tab - s), sizeof(old_s) - 1);
+    memcpy(old_s, s, n), old_s[n] = 0;
+    strlcpy(new_s, tab + 1, sizeof(new_s));
+    {
+      CfgLock l;
+      for (int i = 0; i < wifi_store.n; i++) {
+        if (!strcmp(wifi_store.net[i].ssid, old_s)) {
+          strlcpy(wifi_store.net[i].ssid, new_s, sizeof(wifi_store.net[i].ssid));
+          wifi_list_mirror_locked();
+          wifi_list_ver++;
+          break;
+        }
+      }
+    }
+    wifi_list_save_nvs();
+    Serial.println("OK wifi");
+    return true;
+  }
+  if (!strncmp(a, "remove ", 7)) {
+    const char *ssid = a + 7;
+    {
+      CfgLock l;
+      for (int i = 0; i < wifi_store.n; i++) {
+        if (!strcmp(wifi_store.net[i].ssid, ssid)) {
+          for (int j = i; j + 1 < wifi_store.n; j++) wifi_store.net[j] = wifi_store.net[j + 1];
+          wifi_store.n--;
+          wifi_list_mirror_locked();
+          wifi_list_ver++;
+          break;
+        }
+      }
+    }
+    wifi_list_save_nvs();
+    Serial.println("OK wifi");
+    return true;
+  }
+  if (!strcmp(a, "clear")) {
+    {
+      CfgLock l;
+      wifi_store.n = 0;
+      wifi_list_mirror_locked();
+      wifi_list_ver++;
+    }
+    wifi_list_save_nvs();
+    Serial.println("OK wifi");
+    return true;
+  }
+  return false;
 }
 
 // From the watch's own screens (the frame task): the value at once, in flash from loop() 0.6 s after the last change
@@ -273,6 +548,10 @@ static void cfg_ui_set_str(const char *name, const char *v) {  // CF_STR (not se
 }
 
 static void cfg_ui_poll(bool now = false) {  // from loop(); now — at once (before a restart)
+  if (wifi_list_dirty && (now || millis() - wifi_list_dirty_at >= 600)) {
+    wifi_list_dirty = false;
+    wifi_list_save_nvs();
+  }
   if (!cfg_ui_dirty || (!now && millis() - cfg_ui_at < 600)) return;
   const uint64_t d = __atomic_exchange_n(&cfg_ui_dirty, 0, __ATOMIC_RELAXED);
   for (int i = 0; i < CFG_N; i++)

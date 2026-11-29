@@ -280,7 +280,7 @@ static CardList &wc_list = cl_new("World clock", wc_rows, WX_PAGES);
 static const OrioleScreen WORLD_SCREEN = {[] { cl_resize(wc_list, max(1, wx_n)), cl_enter(wc_list); },
                                         [](float dt) { cl_update(wc_list, dt); },
                                         [](const OrioleView &v) { cl_layout(wc_list, v); }, [] { cl_draw(wc_list); },
-                                        false, ORIOLE_HOME_BOTH};
+                                        false, ORIOLE_HOME_DOWN};
 
 // ---------- History: a card per answer (newest first); a tap — the whole answer ----------
 struct HiText {
@@ -390,7 +390,7 @@ static void hd_draw() {
 }
 static const OrioleScreen HIST_DETAIL_SCREEN = {hd_enter,
                                               [](float dt) { oriole_list_update(hd_list, dt), lc_update(hd_chrome, hd_list, dt); },
-                                              hd_layout, hd_draw, false, ORIOLE_HOME_BOTH};
+                                              hd_layout, hd_draw, false, ORIOLE_HOME_DOWN};
 
 static void hd_open_tap(int k) {
   if (k < hi_n) hd_open(k), oriole_nav_open(HIST_DETAIL_SCREEN);
@@ -402,7 +402,7 @@ static const OrioleScreen HISTORY_SCREEN = {[] { hi_snapshot(), cl_enter(hi_list
                                             cl_update(hi_list, dt);
                                           },
                                           [](const OrioleView &v) { cl_layout(hi_list, v); }, [] { cl_draw(hi_list); },
-                                          false, ORIOLE_HOME_BOTH};
+                                          false, ORIOLE_HOME_DOWN};
 
 // ---------- Notifications (ancs.h): a card per app, newest first; a tap — that app's; a tap there — the message ----------
 // "Clear all" at the end of the apps, "Clear" at the end of one app's: gone here and on the iPhone (nt_clear)
@@ -573,7 +573,8 @@ static void nf_layout(const OrioleView &v) {
 static const OrioleScreen NOTIF_FACE_SCREEN = {[] { nf_step = 0, nt_unread = 0, nt_snapshot(), cl_enter(nt_list); },
                                              nf_update, nf_layout,
                                              [] { nf_step == 0 ? cl_draw(nt_list) : nf_step == 1 ? cl_draw(na_list)
-                                                                                                 : HIST_DETAIL_SCREEN.draw(); }};
+                                                                                                 : HIST_DETAIL_SCREEN.draw(); },
+                                             false, ORIOLE_HOME_DOWN};
 
 // The banner: a new notification slides down from the top for 5 s, over any screen; a tap opens it
 static OrioleSpring nb_k;  // 0 — hidden above the edge, 1 — shown
@@ -847,7 +848,7 @@ static void fc_fill() {
 
 static const OrioleScreen FORECAST_SCREEN = {[] { fc_fill(), cl_enter(fc_list); }, [](float dt) { cl_update(fc_list, dt); },
                                            [](const OrioleView &v) { cl_layout(fc_list, v); }, [] { cl_draw(fc_list); },
-                                           false, ORIOLE_HOME_BOTH};
+                                           false, ORIOLE_HOME_DOWN};
 
 static void wx_open_forecast(int page) {
   fc_page = constrain(page, 0, max(0, wx_n - 1));
@@ -910,7 +911,7 @@ static const OrioleScreen CALENDAR_SCREEN = {[] { ca_fill(), cl_enter(ca_list); 
                                              cl_update(ca_list, dt);
                                            },
                                            [](const OrioleView &v) { cl_layout(ca_list, v); }, [] { cl_draw(ca_list); },
-                                           false, ORIOLE_HOME_BOTH};
+                                           false, ORIOLE_HOME_DOWN};
 
 // ---------- Camera: the phone's Camera app shutter over Bluetooth (ancs.h: HID Volume Up), now or in 3 s ----------
 static OrioleItem cm_ring, cm_disc, cm_head, cm_hint, cm_count;

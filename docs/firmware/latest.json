@@ -1,9 +1,9 @@
 {
-  "version": "2.3.1",
-  "app": "oriole-2.3.1-app.bin",
-  "full": "oriole-2.3.1-full.bin",
+  "version": "2.3.2",
+  "app": "oriole-2.3.2-app.bin",
+  "full": "oriole-2.3.2-full.bin",
   "sha256": {
-    "app": "1fb08643252284cbb574904e031af9767f55ce133a6008ab88dd1fd4c395ed5e",
-    "full": "a3f92800dd84970ae702978c5aa8c04184fe2c90fb5e2214e99aea62e82115c6"
+    "app": "77fd1e7eee0c1e809e577641ce4ec77ec66c0a79c8307d734e8e090acc5a6ecd",
+    "full": "6e013f92ffbb3ff45c5493a96997234ff1d6132a791886e588d571165860c662"
   }
 }

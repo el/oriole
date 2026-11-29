@@ -36,7 +36,10 @@ static float as_rgb[3] = {0x5F, 0x63, 0x68};
 static uint32_t as_txt_seen = ~0u;
 static bool as_on_screen;  // the Assistant screen was laid out visible this frame (no dot then)
 static int as_down, as_up;
+static bool as_btn_held, as_btn_long, as_btn_wake;
+static uint32_t as_btn_t0;
 static uint32_t as_mic_off_at;
+#define AS_LONG_MS 400u  // BOOT hold >= 400 ms activates Assistant; shorter single click goes Home
 
 static bool as_sending() {  // let go, the question still going out
   return ai_in_turn && !ai_hold && ring_avail(cap) > 0;
@@ -69,7 +72,7 @@ static void as_status_text(char *s, size_t n) {
   else if (as_sending()) snprintf(s, n, "Sending…");  // the ring around the orb shows how far
   else if (ai_state == AI_THINKING) snprintf(s, n, "Thinking…");
   else if (as_buffering()) snprintf(s, n, "Loading the answer…");
-  else if (ai_state == AI_SPEAKING) snprintf(s, n, "Speaking (BOOT interrupts)");
+  else if (ai_state == AI_SPEAKING) snprintf(s, n, "Speaking (hold BOOT)");
   else if (ai_state == AI_ERROR) snprintf(s, n, "Error: %s", ai_error);
   else if (!wifi) snprintf(s, n, "Set up Wi-Fi in the web controller");
   else if (!key) snprintf(s, n, "Add a Gemini API key in the web controller");
@@ -164,13 +167,39 @@ static void as_release() {
   if (ai_task_h) xTaskNotifyGive(ai_task_h);
 }
 
-// Every frame, after power_tick (BOOT wakes the board there first): BOOT held is talking
+static void as_go_home() {
+  if (dp_locked) return (void)(dp_shake_at = oriole_ms() | 1);
+  if (pwr_menu_on) pwr_menu_on = false;
+  oriole_nav_home();
+  LOG("BOOT: home\n");
+}
+
+// Every frame, after power_tick (BOOT wakes the board there first):
+// single click -> return to watch face; long press (>= AS_LONG_MS) -> push-to-talk Assistant
 static void assistant_tick(float dt) {
+  if (pw_woke_boot) as_btn_wake = true, pw_woke_boot = false;
+  if (pw_boot_cmd) {
+    pw_boot_cmd = false;
+    if (pw_mode == PW_ACTIVE) as_go_home();
+  }
   const bool down = digitalRead(0) == LOW;
   if (down) as_down++, as_up = 0;
   else as_up++, as_down = 0;
-  if (!ai_hold && as_down >= 2 && pw_mode == PW_ACTIVE) as_press();
-  if (ai_hold && as_up >= 2) as_release();
+  if (!as_btn_held && as_down >= 2 && pw_mode == PW_ACTIVE) {
+    as_btn_held = true, as_btn_long = false, as_btn_t0 = millis();
+  }
+  if (as_btn_held && down && !as_btn_long && millis() - as_btn_t0 >= AS_LONG_MS) {
+    as_btn_long = true;
+    as_press();
+  }
+  if (as_btn_held && as_up >= 2) {
+    as_btn_held = false;
+    if (as_btn_long) as_release();
+    else if (!as_btn_wake) as_go_home();
+    as_btn_long = false, as_btn_wake = false;
+  } else if (!as_btn_held && as_up >= 2) {
+    as_btn_wake = false;
+  }
   if (!ai_hold && as_mic_off_at && (int32_t)(oriole_ms() - as_mic_off_at) >= 0) {
     as_mic_off_at = 0;
     if (!ai_capture) oriole_mic_off();

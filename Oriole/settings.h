@@ -27,7 +27,7 @@ static void settings_load() {
   se_prefs.begin("oriole", false);
   se_saved = se_seen = constrain((int)se_prefs.getUChar("bright", DP_DEFAULT), 0, DP_STEPS);
   slider_init(dp_sl, DP_SL_Y, DP_STEPS, se_saved);
-  dp_locked = se_lock_saved = se_prefs.getBool("lock", false);
+  dp_locked = se_lock_saved = cfg.screen_lock && se_prefs.getBool("lock", false);
   dnd_on = se_dnd_saved = se_prefs.getBool("dnd", false);
 }
 static void settings_save_poll(bool now = false) {  // from loop(); now — at once (before a restart)
@@ -210,7 +210,7 @@ static CardList &cl_new(const char *head, const CardRow *rows, int n) {  // in P
 #define CL_SCREEN(name, list)                                                                                    \
   static const OrioleScreen name = {[] { cl_enter(list); }, [](float dt) { cl_update(list, dt); },                   \
                                   [](const OrioleView &v) { cl_layout(list, v); }, [] { cl_draw(list); }, false, \
-                                  ORIOLE_HOME_BOTH}
+                                  ORIOLE_HOME_DOWN}
 
 // ---------- Watch face: a tap steps the value (face.h shows it at once; in flash 0.6 s later) ----------
 #define SE_VALUE 0xA8C7FA  // a row's value, in place of a subtitle
@@ -418,7 +418,7 @@ static void wi_scan_update(float dt) {
 
 static const OrioleScreen WIFI_SCAN_SCREEN = {
     wi_scan_enter, wi_scan_update, [](const OrioleView &v) { cl_layout(wi_scan_list, v); },
-    [] { cl_draw(wi_scan_list); }, false, ORIOLE_HOME_BOTH};
+    [] { cl_draw(wi_scan_list); }, false, ORIOLE_HOME_DOWN};
 
 static void wi_on_item_pass(const char *pass) {
   if (wiu.edit_idx < 0 || wiu.edit_idx >= wiu.saved_n) return;
@@ -448,7 +448,7 @@ static void wi_item_enter() {
 
 static const OrioleScreen WIFI_ITEM_SCREEN = {
     wi_item_enter, [](float dt) { cl_update(wi_item_list, dt); },
-    [](const OrioleView &v) { cl_layout(wi_item_list, v); }, [] { cl_draw(wi_item_list); }, false, ORIOLE_HOME_BOTH};
+    [](const OrioleView &v) { cl_layout(wi_item_list, v); }, [] { cl_draw(wi_item_list); }, false, ORIOLE_HOME_DOWN};
 
 static void wi_saved_rebuild() {
   wiu.saved_seen = wifi_list_ver;
@@ -490,7 +490,7 @@ static void wi_saved_update(float dt) {
 
 static const OrioleScreen WIFI_SAVED_SCREEN = {
     wi_saved_enter, wi_saved_update, [](const OrioleView &v) { cl_layout(wi_saved_list, v); },
-    [] { cl_draw(wi_saved_list); }, false, ORIOLE_HOME_BOTH};
+    [] { cl_draw(wi_saved_list); }, false, ORIOLE_HOME_DOWN};
 
 static void wi_open_scan() {
   oriole_nav_open(WIFI_SCAN_SCREEN);
@@ -627,7 +627,7 @@ static void wxc_enter() {
 
 static const OrioleScreen WEATHER_CITY_SCREEN = {
     wxc_enter, [](float dt) { cl_update(wxc_list, dt); },
-    [](const OrioleView &v) { cl_layout(wxc_list, v); }, [] { cl_draw(wxc_list); }, false, ORIOLE_HOME_BOTH};
+    [](const OrioleView &v) { cl_layout(wxc_list, v); }, [] { cl_draw(wxc_list); }, false, ORIOLE_HOME_DOWN};
 
 static void wxc_open(int idx) {
   wxsu.edit_idx = idx;
@@ -670,7 +670,7 @@ static void wxs_update(float dt) {
 
 static const OrioleScreen WEATHER_SET_SCREEN = {
     wxs_enter, wxs_update, [](const OrioleView &v) { cl_layout(wxs_list, v); },
-    [] { cl_draw(wxs_list); }, false, ORIOLE_HOME_BOTH};
+    [] { cl_draw(wxs_list); }, false, ORIOLE_HOME_DOWN};
 
 static void wxs_open() {
   oriole_nav_open(WEATHER_SET_SCREEN);
@@ -750,7 +750,7 @@ static void open_tiles_settings();  // panels.h
 static const CardRow SE_ROWS[] = {
     {"Clock face", "", 0xA8C7FA, [] { return "style, color, dials"; }, [] { oriole_nav_open(WATCHFACE_SCREEN); }},
     {"Tiles", IC_LIST, 0x8BE3B9, [] { return "order and visible tiles"; }, [] { open_tiles_settings(); }},
-    {"Display", "", 0xFDD663, [] { return "brightness, always on"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
+    {"Display", "", 0xFDD663, [] { return "brightness, always on, lock"; }, [] { oriole_nav_open(DISPLAY_SCREEN); }},
     {"Sound", "", 0xF6AEA9, [] { return "volume, microphone"; }, [] { oriole_nav_open(SOUND_SCREEN); }},
     {"Gemini", IC_GEMINI, 0xA8C7FA, [] { return "voice, language"; }, [] { oriole_nav_open(ASSISTANT_SET_SCREEN); }},
     {"Bluetooth", CL_BT, 0x8AB4F8, [] { return bt_state == BT_READY ? "Phone connected" : "Phone notifications"; },

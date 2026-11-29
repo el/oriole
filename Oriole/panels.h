@@ -65,8 +65,9 @@ static void qs_tap(int i) {
     case QS_BT:
       cfg_ui_set("bt_on", !cfg.bt_on), qs_note(cfg.bt_on ? "Bluetooth on" : "Bluetooth off");
       break;
-    case QS_LOCK:  // closes, then locks (a long press on PWR unlocks)
-      oriole_nav_back(), dp_lock_set(true);
+    case QS_LOCK:  // closes, then locks when screen lock is enabled (long-press opens Display settings)
+      if (!cfg.screen_lock) qs_note("Screen lock off");
+      else oriole_nav_back(), dp_lock_set(true);
       break;
   }
 }
@@ -433,7 +434,7 @@ static void tiles_draw() {
   oriole_pager_draw(tl.pg);
 }
 
-static const OrioleScreen TILES_SCREEN = {tiles_enter, tiles_update, tiles_layout, tiles_draw};
+static const OrioleScreen TILES_SCREEN = {tiles_enter, tiles_update, tiles_layout, tiles_draw, false, ORIOLE_HOME_UP};
 
 // ---------- Settings -> Tiles: reorder or hide tiles on the device ----------
 static char ts_sub[TL_N][36];

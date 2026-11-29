@@ -30,15 +30,17 @@ static const uint8_t DP_LEVEL[DP_STEPS + 1] = {24, 34, 48, 66, 90, 118, 150, 180
 #define DP_H 104.0f
 #define DP_BTN 96.0f  // "−" and "+" zones
 #define DP_HEAD_Y 58.0f
-#define DP_LABEL_Y 102.0f
-#define DP_SL_Y 174.0f
-#define DP_AOD_Y 276.0f
+#define DP_LABEL_Y 100.0f
+#define DP_SL_Y 170.0f
+#define DP_AOD_Y 268.0f
 #define DP_AOD_W 376.0f
-#define DP_AOD_H 78.0f
-#define DP_IDLE_Y 364.0f
+#define DP_AOD_H 74.0f
+#define DP_IDLE_Y 350.0f
 #define DP_IDLE_W 304.0f
-#define DP_IDLE_H 78.0f
-#define DP_HINT_Y 426.0f
+#define DP_IDLE_H 74.0f
+#define DP_LOCK_BTN_Y 418.0f
+#define DP_LOCK_BTN_W 216.0f
+#define DP_LOCK_BTN_H 44.0f
 #define DP_PRIMARY 0xA8C7FA  // Wear OS 6 dark scheme
 #define DP_ON_PRIMARY 0x0B2A5C
 #define DP_OUTLINE 0x8E9099
@@ -141,10 +143,10 @@ static OrioleSpring dp_power = {1, 0, 1};  // 1 — the screen is on, 0 — off 
 static OrioleSpringK K_DP_POWER;
 static int dp_sent = -1;  // the brightness last sent to the panel
 static float dp_mid_head, dp_mid_label, dp_mid_hint, dp_mid_t24;
-static OrioleItem dp_head, dp_label, dp_hint;
+static OrioleItem dp_head, dp_label, dp_lock_bg, dp_lock_t;
 static OrioleItem dp_aod_bg, dp_aod_t, dp_aod_v, dp_idle_bg, dp_idle_t, dp_idle_v;
-static Press dp_aod_p, dp_idle_p;
-static int dp_card_armed;  // 0 none, 1 Always On, 2 Screen timeout
+static Press dp_aod_p, dp_idle_p, dp_lock_p;
+static int dp_card_armed;  // 0 none, 1 Always On, 2 Screen timeout, 3 Screen lock
 static char dp_idle_s_buf[16];
 static const int DP_IDLE_OPTS[4] = {10, 15, 30, 60};
 static const char *const DP_AOD_LABEL[3] = {"Off", "On for 5m · off at night", "Full on · off at night"};
@@ -191,14 +193,15 @@ static void dp_lock_set(bool on) {
 
 // Every frame, whatever is on screen: the catch-up, the brightness and the lock (BOOT — power.h)
 static void display_tick(float dt) {
-  // PWR: click locks (or closes Power Menu); long press unlocks when locked, or toggles Power Menu when unlocked
+  if (!cfg.screen_lock && dp_locked) dp_lock_set(false);
+  // PWR: click locks (when screen_lock enabled) or closes Power Menu; long press unlocks or toggles Power Menu
   const uint8_t pwr = oriole_pwr_event();
   if (pwr & ORIOLE_PWR_LONG) {
     if (dp_locked) dp_lock_set(false);
     else pwr_menu_on = !pwr_menu_on, LOG("power menu: %s\n", pwr_menu_on ? "open" : "close");
   } else if (pwr & ORIOLE_PWR_CLICK) {
     if (pwr_menu_on) pwr_menu_on = false, LOG("power menu: close\n");
-    else if (!dp_locked) dp_lock_set(true);
+    else if (cfg.screen_lock && !dp_locked) dp_lock_set(true);
   }
   if (oriole_finger_blocked() && dp_locked) dp_shake_at = oriole_ms() | 1;
   oriole_spring_run(dp_power, K_DP_POWER, dt);
@@ -219,6 +222,7 @@ static void display_enter() {
   dp_card_armed = 0;
   oriole_spring_set(dp_aod_p.s, 0), dp_aod_p.going_down = false;
   oriole_spring_set(dp_idle_p.s, 0), dp_idle_p.going_down = false;
+  oriole_spring_set(dp_lock_p.s, 0), dp_lock_p.going_down = false;
 }
 
 static void display_update(float dt) {
@@ -228,6 +232,8 @@ static void display_update(float dt) {
     dp_card_armed = 0;
     if (!f.owner && fabsf(f.x0 - CX) < DP_AOD_W / 2 && fabsf(f.y0 - DP_AOD_Y) < DP_AOD_H / 2) dp_card_armed = 1;
     else if (!f.owner && fabsf(f.x0 - CX) < DP_IDLE_W / 2 && fabsf(f.y0 - DP_IDLE_Y) < DP_IDLE_H / 2) dp_card_armed = 2;
+    else if (!f.owner && fabsf(f.x0 - CX) < DP_LOCK_BTN_W / 2 && fabsf(f.y0 - DP_LOCK_BTN_Y) < DP_LOCK_BTN_H / 2)
+      dp_card_armed = 3;
   }
   if (f.dragging) dp_card_armed = 0;
   if (f.tap && dp_card_armed == 1) {
@@ -245,44 +251,55 @@ static void display_update(float dt) {
       }
     }
     cfg_ui_set("idle_s", next);
+  } else if (f.tap && dp_card_armed == 3) {
+    cfg_ui_set("screen_lock", !cfg.screen_lock);
   }
   press_update(dp_aod_p, dp_card_armed == 1 && f.down, dt);
   press_update(dp_idle_p, dp_card_armed == 2 && f.down, dt);
+  press_update(dp_lock_p, dp_card_armed == 3 && f.down, dt);
   if (!f.down) dp_card_armed = 0;
 }
 
 static void display_layout(const OrioleView &v) {
   text_mid(dp_head, t_title, "Display", dp_mid_head, CX, DP_HEAD_Y, 1, TEXT, 1, &oriole_black);
   text_mid(dp_label, t20, "Brightness", dp_mid_label, CX, DP_LABEL_Y, 1, DIM, 1, &oriole_black);
-  text_mid(dp_hint, t20, "PWR locks screen", dp_mid_hint, CX, DP_HINT_Y, 1, DIM, 1, &oriole_black);
-  dp_head.on_black = dp_label.on_black = dp_hint.on_black = true;
-  oriole_view_commit(dp_head, v), oriole_view_commit(dp_label, v), oriole_view_commit(dp_hint, v);
+  dp_head.on_black = dp_label.on_black = true;
+  oriole_view_commit(dp_head, v), oriole_view_commit(dp_label, v);
   slider_layout(dp_sl, v);
   // Always On card (Off / On for 5m / Full on; always off in Night mode)
   const float pa = oriole_clamp01(dp_aod_p.s.x);
   dp_aod_bg.kind = HI_RRECT, dp_aod_bg.x = CX, dp_aod_bg.y = DP_AOD_Y, dp_aod_bg.w = DP_AOD_W, dp_aod_bg.h = DP_AOD_H;
-  dp_aod_bg.r = 39 - 11 * pa, dp_aod_bg.scale = 1, dp_aod_bg.color = CARD_HI, dp_aod_bg.alpha = 1, dp_aod_bg.on_black = true;
+  dp_aod_bg.r = 37 - 10 * pa, dp_aod_bg.scale = 1, dp_aod_bg.color = CARD_HI, dp_aod_bg.alpha = 1, dp_aod_bg.on_black = true;
   oriole_view_commit(dp_aod_bg, v);
   text_mid(dp_aod_t, t24, "Always On", dp_mid_t24, CX, DP_AOD_Y - 14, 1, TEXT, 1, &dp_aod_bg);
-  text_mid(dp_aod_v, t20, DP_AOD_LABEL[constrain(cfg.aod_mode, 0, 2)], dp_mid_label, CX, DP_AOD_Y + 16, 1, DP_PRIMARY, 1, &dp_aod_bg);
+  text_mid(dp_aod_v, t20, DP_AOD_LABEL[constrain(cfg.aod_mode, 0, 2)], dp_mid_label, CX, DP_AOD_Y + 15, 1, DP_PRIMARY, 1, &dp_aod_bg);
   oriole_view_commit(dp_aod_t, v), oriole_view_commit(dp_aod_v, v);
   // Screen timeout card (10 s / 15 s / 30 s / 60 s)
   const float pi = oriole_clamp01(dp_idle_p.s.x);
   dp_idle_bg.kind = HI_RRECT, dp_idle_bg.x = CX, dp_idle_bg.y = DP_IDLE_Y, dp_idle_bg.w = DP_IDLE_W, dp_idle_bg.h = DP_IDLE_H;
-  dp_idle_bg.r = 39 - 11 * pi, dp_idle_bg.scale = 1, dp_idle_bg.color = CARD_HI, dp_idle_bg.alpha = 1, dp_idle_bg.on_black = true;
+  dp_idle_bg.r = 37 - 10 * pi, dp_idle_bg.scale = 1, dp_idle_bg.color = CARD_HI, dp_idle_bg.alpha = 1, dp_idle_bg.on_black = true;
   oriole_view_commit(dp_idle_bg, v);
   if (cfg.idle_s > 0) snprintf(dp_idle_s_buf, sizeof(dp_idle_s_buf), "%d s", cfg.idle_s);
   else strlcpy(dp_idle_s_buf, "Never", sizeof(dp_idle_s_buf));
   text_mid(dp_idle_t, t24, "Screen timeout", dp_mid_t24, CX, DP_IDLE_Y - 14, 1, TEXT, 1, &dp_idle_bg);
-  text_mid(dp_idle_v, t20, dp_idle_s_buf, dp_mid_label, CX, DP_IDLE_Y + 16, 1, DP_PRIMARY, 1, &dp_idle_bg);
+  text_mid(dp_idle_v, t20, dp_idle_s_buf, dp_mid_label, CX, DP_IDLE_Y + 15, 1, DP_PRIMARY, 1, &dp_idle_bg);
   oriole_view_commit(dp_idle_t, v), oriole_view_commit(dp_idle_v, v);
+  // Screen lock toggle pill (disabled by default; when on, PWR single click locks touch)
+  const float pl = oriole_clamp01(dp_lock_p.s.x);
+  dp_lock_bg.kind = HI_RRECT, dp_lock_bg.x = CX, dp_lock_bg.y = DP_LOCK_BTN_Y, dp_lock_bg.w = DP_LOCK_BTN_W, dp_lock_bg.h = DP_LOCK_BTN_H;
+  dp_lock_bg.r = 22 - 6 * pl, dp_lock_bg.scale = 1, dp_lock_bg.color = CARD_HI, dp_lock_bg.alpha = 1, dp_lock_bg.on_black = true;
+  oriole_view_commit(dp_lock_bg, v);
+  text_mid(dp_lock_t, t20, cfg.screen_lock ? "Screen lock: On" : "Screen lock: Off", dp_mid_hint, CX, DP_LOCK_BTN_Y, 1,
+           cfg.screen_lock ? DP_PRIMARY : DIM, 1, &dp_lock_bg);
+  oriole_view_commit(dp_lock_t, v);
 }
 
 static void display_draw() {
-  oriole_item_draw(dp_head), oriole_item_draw(dp_label), oriole_item_draw(dp_hint);
+  oriole_item_draw(dp_head), oriole_item_draw(dp_label);
   slider_draw(dp_sl);
   oriole_item_draw(dp_aod_bg), oriole_item_draw(dp_aod_t), oriole_item_draw(dp_aod_v);
   oriole_item_draw(dp_idle_bg), oriole_item_draw(dp_idle_t), oriole_item_draw(dp_idle_v);
+  oriole_item_draw(dp_lock_bg), oriole_item_draw(dp_lock_t);
 }
 
 // The lock icon over everything (laid out after oriole_nav_update, drawn after oriole_nav_draw). As in our Fade, never

@@ -83,6 +83,23 @@ static int over_owner;
 static OrioleView v_over;
 static OrioleItem over_cover;  // Zoom: black "card" under the screen so the face doesn't bleed through
 
+// Two-phase swipe-up from apps: first swipe-up shows a temporary bottom overlay, second returns to watch face
+#define HINT_MS 2500u
+static uint32_t hint_until;
+static OrioleSpring hint_s;
+static OrioleSpringK K_HINT;
+static int hint_owner;
+
+static void hint_clear() {
+  hint_until = 0;
+}
+static bool hint_active() {
+  return hint_until && (int32_t)(oriole_ms() - hint_until) < 0;
+}
+static void hint_arm() {
+  hint_until = (oriole_ms() + HINT_MS) | 1;
+}
+
 void oriole_view_commit(OrioleItem &it, const OrioleView &v) {
   it.x = oriole_view_x(v, it.x), it.y = oriole_view_y(v, it.y);
   if (it.kind == HI_LINE) it.w = oriole_view_x(v, it.w), it.h = oriole_view_y(v, it.h);  // the line's other end
@@ -100,11 +117,13 @@ void oriole_nav_begin(const OrioleScreen &h) {
   K_OUT_SLIDE = oriole_spring(oriole_stiff(200), 0.8f);
   K_OUT_FADE = oriole_spring(oriole_stiff(1400), 1);
   K_DONE = oriole_spring(oriole_stiff(1500), 1);
+  K_HINT = oriole_spring(0.22f, 1);
   cover.kind = HI_CIRCLE, cover.color = 0, cover.alpha = 0;
   oriole_command("back", [](const char *) { cmd_back = true; });
 }
 
 bool oriole_nav_open(const OrioleScreen &s) {
+  hint_clear();
   if (has_face && over_on && over_q.target > 0.5f) {
     // Opened from a screen over the face (e.g. Weather -> Forecast, Gemini -> History, or tapping a banner):
     // show it as the over-face screen instead of mutating the hidden main stack while sheet == 0
@@ -133,6 +152,7 @@ bool oriole_nav_open(const OrioleScreen &s) {
 }
 
 void oriole_nav_back() {
+  hint_clear();
   cmd_back = true;
 }
 
@@ -156,6 +176,7 @@ void oriole_nav_face(const OrioleScreen &f, float zone) {
 }
 
 void oriole_nav_to_face(bool f) {
+  hint_clear();
   cmd_face = f ? 0 : 1;
 }
 
@@ -163,8 +184,20 @@ bool oriole_nav_on_face() {
   return has_face && !over_on && !sheet_drag && sheet.x == 0 && sheet.target == 0;
 }
 
+void oriole_nav_home() {
+  hint_clear();
+  if (!has_face) return;
+  if (over_on && over_q.target > 0.5f) cmd_back = true;
+  else if (!oriole_nav_on_face()) cmd_face = 0;
+}
+
+float oriole_nav_home_hint() {
+  return oriole_clamp01(hint_s.x);
+}
+
 void oriole_nav_face_open(const OrioleScreen &s, uint8_t fx, float x, float y, float w, float h) {
   if (!oriole_nav_on_face()) return;
+  hint_clear();
   over = s, over_on = true, over_fx = fx < ORIOLE_FX_COUNT ? fx : 0, over_closing = false, over_drag = false;
   over_x = x, over_y = y, over_s = fmaxf(w, h) / ORIOLE_W;
   oriole_spring_set(over_q, 0), oriole_spring_set(over_pull, 0);
@@ -189,11 +222,25 @@ static bool over_update(float dt) {
   // otherwise an immediate swipe-up to open main after "back" would grab the closing screen as a new back drag,
   // snapping its progress back near open and flashing the weather screen for a split second
   const bool open = over_q.target > 0.5f;
-  if (open && f.drag_start && !f.horiz && f.y < f.y0 && f.y0 > ORIOLE_H - OVER_ZONE && !over_drag &&
-      oriole_finger_claim(&over_owner))
-    over_drag = over_closing = true;
+  // Over-face gesture: menus (ORIOLE_HOME_DOWN) disable bottom swipe-up (close via top-edge swipe-down or own back);
+  // apps (ORIOLE_HOME_UP / ORIOLE_HOME_BOTH) require two-phased swipe-up (first shows bottom overlay, second returns home)
+  if (open && f.drag_start && !f.horiz && !over_drag) {
+    if (over.home == ORIOLE_HOME_DOWN) {
+      if (f.y > f.y0 && f.y0 < face_zone && oriole_finger_claim(&over_owner))
+        hint_clear(), over_closing = true, over_q.target = 0;
+    } else if (over.home & ORIOLE_HOME_UP) {
+      if (f.y < f.y0 && f.y0 > ORIOLE_H - OVER_ZONE) {
+        if (hint_active()) {
+          if (oriole_finger_claim(&over_owner)) hint_clear(), over_drag = over_closing = true;
+        } else if (oriole_finger_claim(&hint_owner)) {
+          hint_arm();
+        }
+      }
+    }
+  }
   if (cmd_back) {
     cmd_back = false;
+    hint_clear();
     if (!over_drag) over_closing = true, over_q.target = 0;
   }
   if (over_drag) {
@@ -284,6 +331,7 @@ static void over_views(OrioleView &vf, OrioleView &vo) {
 // Arrived on watch face: close any screen opened on main and reset main to the start (enter) so it opens fresh
 // next time. In contrast, swiping back from left edge on an open screen leaves main where it was
 static void face_arrived() {
+  hint_clear();
   if (!main_seen && view == V_HOME && depth == 0) return;
   const bool was_main = main_seen;
   main_seen = false;
@@ -301,8 +349,12 @@ static void face_arrived() {
 static float home_gesture(const OrioleFinger &f) {
   uint8_t g = scr[depth].home;
   if (!g) g = ORIOLE_HOME_DOWN;
-  if (g & ORIOLE_HOME_DOWN && f.y > f.y0 && f.y0 < face_zone) return 1;
-  if (g & ORIOLE_HOME_UP && f.y < f.y0 && f.y0 > ORIOLE_H - OVER_ZONE) return -1;
+  if (g & ORIOLE_HOME_DOWN && f.y > f.y0 && f.y0 < face_zone) return hint_clear(), 1;
+  if (g & ORIOLE_HOME_UP && f.y < f.y0 && f.y0 > ORIOLE_H - OVER_ZONE) {
+    if (hint_active()) return hint_clear(), -1;
+    if (oriole_finger_claim(&hint_owner)) hint_arm();
+    return 0;
+  }
   return 0;
 }
 
@@ -380,6 +432,7 @@ void oriole_nav_update(float dt) {
       bool go = f.drag_start && f.horiz && f.x > f.x0 && f.x0 < back_zone && oriole_finger_claim(&nav_owner);
       if (cmd_back) cmd_back = false, go = true;
       if (go) {
+        hint_clear();
         back_drag = f.owner == &nav_owner && f.down;
         back_p = {0, 0, back_drag ? 0.0f : 1.0f};
         view = V_BACK;
@@ -479,6 +532,8 @@ void oriole_nav_update(float dt) {
   }
   if (over_on && over.layout) over.layout(v_over);
   if (!over_on) over_cover.alpha = 0;
+  hint_s.target = hint_active() ? 1.0f : 0.0f;
+  oriole_spring_run(hint_s, K_HINT, dt);
   oriole_item_commit(over_cover);
   oriole_item_commit(cover);
 }

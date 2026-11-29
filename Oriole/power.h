@@ -32,6 +32,7 @@ static int64_t pw_aod_since_us;
 static uint32_t pw_motion;
 static bool pw_held;           // oriole_stay_awake held for the assistant
 static volatile bool pw_cmd_sleep, pw_cmd_wake;
+static bool pw_woke_boot, pw_boot_cmd;  // assistant.h: woke via BOOT (don't treat release as home click) / serial `boot` click
 
 static uint32_t pw_ms_to_minute() {  // until the next minute, +30 ms to be sure it has turned
   struct timeval tv;
@@ -116,7 +117,10 @@ static void power_tick(float dt) {
     pw_cmd_wake = false;
     if (pw_mode == PW_AOD || pw_mode == PW_DARK) w = (w && w != ORIOLE_WAKE_TIMER) ? w : ORIOLE_WAKE_EXT;
   }
-  const bool boot = oriole_boot_click() || (digitalRead(0) == LOW && pw_mode == PW_FADING);  // talking cancels a fade
+  if (w == ORIOLE_WAKE_BOOT && (pw_mode == PW_AOD || pw_mode == PW_DARK)) pw_woke_boot = true;
+  const bool boot_ev = oriole_boot_click();
+  if (boot_ev && digitalRead(0) != LOW && pw_mode == PW_ACTIVE) pw_boot_cmd = true;  // serial `boot` command
+  const bool boot = boot_ev || (digitalRead(0) == LOW && pw_mode == PW_FADING);  // BOOT cancels a fade
   switch (pw_mode) {
     case PW_ACTIVE: {
       pw_active_flag = true;

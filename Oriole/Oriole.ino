@@ -362,6 +362,35 @@ static const OrioleScreen *const APP_SCREENS[N_ENTRIES] = {
 static const OrioleScreen FACE = {nullptr, face_update, [](const OrioleView &v) { face_layout(v), face_pick_layout(v); },
                                 face_draw};
 
+// Temporary bottom overlay after the first swipe-up inside an app (second swipe-up returns to watch face)
+static OrioleItem hh_bg, hh_ch[2], hh_txt;
+static float hh_mid;
+
+static void home_hint_overlay_layout() {
+  const float h = oriole_nav_home_hint();
+  const float a = h > 0.01f ? h : 0;
+  const float dy = 34.0f * (1 - h);
+  if (!hh_mid) hh_mid = oriole_text_mid(t20, "Swipe up again");
+  hh_bg.kind = HI_EDGE, hh_bg.x = CX, hh_bg.y = CX + dy, hh_bg.r = 229.0f, hh_bg.h = 72.0f, hh_bg.w = 268.0f;
+  hh_bg.v = 24.0f, hh_bg.scale = 1, hh_bg.color = 0x252A34, hh_bg.alpha = a, hh_bg.on_black = false;
+  oriole_item_commit(hh_bg);
+  const float cy = 409.0f + dy;
+  hh_ch[0].kind = HI_LINE, hh_ch[0].x = CX - 9, hh_ch[0].y = cy + 5, hh_ch[0].w = CX, hh_ch[0].h = cy - 2;
+  hh_ch[1].kind = HI_LINE, hh_ch[1].x = CX, hh_ch[1].y = cy - 2, hh_ch[1].w = CX + 9, hh_ch[1].h = cy + 5;
+  for (auto &c : hh_ch) {
+    c.r = 2.0f, c.scale = 1, c.color = 0xA8C7FA, c.alpha = a, c.on_black = false;
+    oriole_item_commit(c);
+  }
+  text_mid(hh_txt, t20, "Swipe up again", hh_mid, CX, 431.0f + dy, 1, 0xF1F3F4, a, &hh_bg);
+  oriole_item_commit(hh_txt);
+}
+
+static void home_hint_overlay_draw() {
+  oriole_item_draw(hh_bg);
+  oriole_item_draw(hh_ch[0]), oriole_item_draw(hh_ch[1]);
+  oriole_item_draw(hh_txt);
+}
+
 static void update(float dt) {
   oriole_finger_update();  // sample finger once per frame, at the start
   timer_tick();          // the timer rings (and wakes the board) — before power_tick sees the wake
@@ -398,6 +427,7 @@ static void update(float dt) {
   oriole_nav_update(dt);    // swipes to face and back, transitions, screen update and layout
   display_overlay_layout();    // lock hint — above everything
   assistant_overlay_layout();  // the assistant's dot, on the other screens
+  home_hint_overlay_layout();  // two-phase swipe-up bottom overlay
   banner_layout();             // a new notification, over everything
   call_overlay_layout();       // incoming call / Find Oriole, above everything
 }
@@ -408,6 +438,7 @@ static void draw() {  // both cores, each drawing its half of a strip of rows
   oriole_nav_draw();
   display_overlay_draw();
   assistant_overlay_draw();
+  home_hint_overlay_draw();
   banner_draw();
   call_overlay_draw();
 }

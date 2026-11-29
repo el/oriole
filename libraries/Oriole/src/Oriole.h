@@ -531,7 +531,9 @@ enum : uint8_t {
 };
 extern const char *const ORIOLE_FX_NAME[ORIOLE_FX_COUNT];
 void oriole_nav_face_open(const OrioleScreen &screen, uint8_t fx, float x, float y, float w, float h);
-float oriole_nav_pull();  // bottom-edge back/to-face pull distance in px (springs back to 0 on release); 0 if not pulling
+float oriole_nav_pull();       // bottom-edge back/to-face pull distance in px (springs back to 0 on release); 0 if not pulling
+float oriole_nav_home_hint();  // 0..1 visibility of temporary bottom overlay after first swipe-up in an app
+void oriole_nav_home();        // return to watch face from any screen (over-face, main menu, or pushed app)
 // From home or a pushed screen (stack up to 4 levels); if home is still settling, snaps it into place.
 // Back (left-edge swipe or oriole_nav_back) pops one level; from home, returns to watch face
 bool oriole_nav_open(const OrioleScreen &screen);  // false — not now (a transition is under way, or the stack is full)

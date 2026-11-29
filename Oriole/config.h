@@ -29,6 +29,7 @@ struct Cfg {
   bool bt_on, bt_gb;
   int night;
   int aod_mode, idle_s;                  // power.h / display.h: AOD (0 off, 1 5 min, 2 full on) & screen timeout (s)
+  bool screen_lock;                      // display.h: allow PWR button / Quick settings to lock touch (off by default)
   char cal_url[300];                     // calendar.h
   char ha_url[96], ha_token[256], ha_items[300];  // home.h
   int wx_every, net_idle;
@@ -94,6 +95,7 @@ static const CfgField CFG_FIELDS[] = {
     {"night", CF_INT, &cfg.night, 0, 3, false, "0"},             // face.h: night mode (0 off, 1 22-7, 2 23-6, 3 always)
     {"aod_mode", CF_INT, &cfg.aod_mode, 0, 2, false, "1"},       // power.h: Always On (0 off, 1 on for 5m, 2 full on)
     {"idle_s", CF_INT, &cfg.idle_s, 0, 300, false, "15"},        // power.h: screen timeout, s (0 never)
+    {"screen_lock", CF_BOOL, &cfg.screen_lock, 0, 0, false, "0"}, // display.h: PWR screen lock (disabled by default)
     {"cal_url", CF_STR, cfg.cal_url, sizeof(cfg.cal_url), 0, true, ""},     // calendar.h: a private iCal link
     {"ha_url", CF_STR, cfg.ha_url, sizeof(cfg.ha_url), 0, false, ""},       // home.h: Home Assistant
     {"ha_token", CF_STR, cfg.ha_token, sizeof(cfg.ha_token), 0, true, ""},

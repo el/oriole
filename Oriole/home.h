@@ -422,7 +422,7 @@ static const OrioleScreen HOME_SCREEN = {[] { ha_seen_ms = millis(), home_refres
                                          cl_update(ha_list, dt);
                                        },
                                        [](const OrioleView &v) { cl_layout(ha_list, v); }, [] { cl_draw(ha_list); },
-                                       false, ORIOLE_HOME_BOTH};
+                                       false, ORIOLE_HOME_DOWN};
 
 static void home_begin() {
   for (int i = 0; i < HA_N; i++)

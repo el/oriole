@@ -266,10 +266,12 @@ void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120
   } else {
     own_cmd(0x11, 0, 0);  // Sleep Out
     vTaskDelay(pdMS_TO_TICKS(120));
+    own_cmd(0x53, 0x20, 1);  // re-enable 0x51 brightness control after Sleep-In
     own_cmd(panel_idle ? 0x39 : 0x38, 0, 0);
     own_cmd(0x51, 0, 1);     // keep black until the fresh wake frame is in GRAM (no stale AOD flash)
     own_cmd(0x35, 0x00, 1);  // TE On
     own_cmd(0x29, 0, 0);     // Display On
+    vTaskDelay(pdMS_TO_TICKS(5));
     panel_on = true;
     hd_te_enable(true);
   }
@@ -446,6 +448,7 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   panel_cmd(0x63, 0xFF);  // HBM brightness
   panel_cmd(0x36, 0x00);  // MADCTL: no rotation, RGB
   panel_cmd(0x20);        // inversion off
+  panel_cmd(0x38);        // Idle Mode Off (60 Hz normal mode)
 
   // Buffers and first pixel transfer via driver — clears screen to black and captures transfer shape registers
   nbufs = constrain(buffers, 2, MAX_BUFS);

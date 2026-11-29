@@ -168,10 +168,29 @@ static int net_scan_copy(NetScanAp *out, int cap) {  // snapshot results for the
   return n;
 }
 
+static void net_sort_by_scan(WifiNet *arr, int from, int n) {
+  if (n - from <= 1) return;
+  int rssi[WIFI_MAX];
+  for (int i = from; i < n; i++) rssi[i] = -1000;
+  const int found = WiFi.scanNetworks(false, false, false, 100);
+  for (int k = 0; k < found; k++)
+    for (int i = from; i < n; i++)
+      if (WiFi.SSID(k) == arr[i].ssid && WiFi.RSSI(k) > rssi[i]) rssi[i] = WiFi.RSSI(k);
+  WiFi.scanDelete();
+  for (int i = from; i < n; i++)
+    for (int j = i + 1; j < n; j++)
+      if (rssi[j] > rssi[i]) {
+        int tr = rssi[i]; rssi[i] = rssi[j], rssi[j] = tr;
+        WifiNet tn = arr[i]; arr[i] = arr[j], arr[j] = tn;
+      }
+}
+
 static void net_task(void *) {
   uint32_t since = 0, retry_at = 0;
-  bool held = false, wifi_no_sleep = false;
+  bool held = false, wifi_no_sleep = false, cand_scanned = false;
   char ssid[33], pass[65];
+  static WifiNet cands[WIFI_MAX];
+  int cand_n = 0, cand_i = 0;
   for (;;) {
     if (net_scan_req) {
       net_scan_req = false;
@@ -253,37 +272,52 @@ static void net_task(void *) {
         }
         if (net_state == NET_FAILED && (int32_t)(now - retry_at) < 0 && !net_poked) break;
         {  // a scope of its own: the declarations below, inside a case
-        static WifiNet nets[WIFI_MAX];
-        const int nn = wifi_list_copy(nets, WIFI_MAX);
+        cand_n = wifi_list_copy(cands, WIFI_MAX);
+        cand_i = 0;
+        cand_scanned = false;
         net_poked = false;
-        if (!nn) {
+        if (!cand_n) {
           net_state = NET_NO_SSID;
           break;
         }
         if (!held) oriole_stay_awake(true), held = true;
         bt_radio(true);  // Bluetooth stops first: the two do not fit in internal RAM together
         WiFi.mode(WIFI_STA);
-        int pick = 0;  // several networks: a quick scan (~1.3 s), the strongest one in range; one — straight to it
-        if (nn > 1) {
-          const int found = WiFi.scanNetworks(false, false, false, 100);
-          int best = -1000;
-          for (int k = 0; k < found; k++)
-            for (int i = 0; i < nn; i++)
-              if (WiFi.SSID(k) == nets[i].ssid && WiFi.RSSI(k) > best) best = WiFi.RSSI(k), pick = i;
-          WiFi.scanDelete();
+        // Try the last successfully connected network first (skips scan for fast reconnect);
+        // if none saved or not in list, scan and order by strongest RSSI
+        bool have_last = false;
+        if (cand_n > 1) {
+          char last[33];
+          wifi_last_get(last, sizeof(last));
+          if (last[0]) {
+            for (int i = 0; i < cand_n; i++) {
+              if (!strcmp(cands[i].ssid, last)) {
+                if (i > 0) {
+                  WifiNet t = cands[0]; cands[0] = cands[i], cands[i] = t;
+                }
+                have_last = true;
+                break;
+              }
+            }
+          }
+          if (!have_last) net_sort_by_scan(cands, 0, cand_n), cand_scanned = true;
         }
-        strlcpy(ssid, nets[pick].ssid, sizeof(ssid)), strlcpy(pass, nets[pick].pass, sizeof(pass));
+        strlcpy(ssid, cands[0].ssid, sizeof(ssid)), strlcpy(pass, cands[0].pass, sizeof(pass));
         wifi_no_sleep = net_low_latency;
         WiFi.setSleep(!wifi_no_sleep);  // modem sleep on for HTTP & linger; off only during live Gemini streaming
         WiFi.begin(ssid, pass);
-        LOG("wifi: connecting to %s (users %d, poked %d, last use %lu ms ago)\n", ssid, net_users, (int)poked,
-            (unsigned long)(now - net_last_ms));
-        net_state = NET_CONNECTING, since = now;
+        LOG("wifi: connecting to %s%s (users %d, poked %d)\n", ssid, have_last ? " (last)" : "", net_users, (int)poked);
+        net_state = NET_CONNECTING, since = millis();
         break;
         }
-      case NET_CONNECTING:
-        if (WiFi.status() == WL_CONNECTED) {
+      case NET_CONNECTING: {
+        const wl_status_t st = WiFi.status();
+        const bool more = cand_i + 1 < cand_n;
+        const bool fail_fast = (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL) && (now - since > 2500);
+        const uint32_t limit = more ? 9000u : 15000u;
+        if (st == WL_CONNECTED) {
           net_state = NET_UP;
+          wifi_last_set(ssid);
           LOG("wifi: connected, %s, %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
           if (!net_mdns_on) net_mdns_on = MDNS.begin("oriole");
           if (!net_sntp_started) {
@@ -292,12 +326,29 @@ static void net_task(void *) {
             configTime(0, 0, "pool.ntp.org", "time.google.com");
             net_apply_tz();  // configTime resets TZ
           }
-        } else if (now - since > 15000) {
-          LOG("wifi: could not connect to %s (status %d)\n", ssid, (int)WiFi.status());
-          WiFi.disconnect(true), WiFi.mode(WIFI_OFF);
-          net_state = NET_FAILED, retry_at = now + 60000;
+        } else if (fail_fast || now - since > limit) {
+          LOG("wifi: could not connect to %s (status %d)\n", ssid, (int)st);
+          if (more) {
+            cand_i++;
+            WiFi.disconnect(true);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            WiFi.mode(WIFI_STA);
+            if (!cand_scanned && cand_n - cand_i > 1) {
+              net_sort_by_scan(cands, cand_i, cand_n);
+              cand_scanned = true;
+            }
+            strlcpy(ssid, cands[cand_i].ssid, sizeof(ssid)), strlcpy(pass, cands[cand_i].pass, sizeof(pass));
+            WiFi.setSleep(!wifi_no_sleep);
+            WiFi.begin(ssid, pass);
+            LOG("wifi: trying fallback %s (%d/%d)\n", ssid, cand_i + 1, cand_n);
+            since = millis();
+          } else {
+            WiFi.disconnect(true), WiFi.mode(WIFI_OFF);
+            net_state = NET_FAILED, retry_at = now + 60000;
+          }
         }
         break;
+      }
       case NET_UP:
         net_poked = false;  // a poke while up keeps it up through net_last_ms; left set, Wi-Fi never went idle
         if (net_low_latency != wifi_no_sleep) wifi_no_sleep = net_low_latency, WiFi.setSleep(!wifi_no_sleep);

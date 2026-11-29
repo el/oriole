@@ -289,6 +289,7 @@ struct HiText {
   HistEntry open;                      // the one shown whole
   char l[ORIOLE_LIST_MAX][96];           // its lines
   OrioleItem it[ORIOLE_LIST_MAX];          // and their items
+  ListChrome chrome;
 };
 static HiText &hi = psram_new<HiText>();
 static int hi_n;
@@ -304,7 +305,7 @@ static void hi_snapshot() {  // a copy of the titles and first lines (the ring m
   portEXIT_CRITICAL(&hist_mux);
   for (int k = 0; k < hi_n; k++) fit_text(hi.t[k], 64, t24, hi.q[k], 290), fit_text(hi.s[k], 64, t20, hi.a[k], 290);
   if (!hi_n) strcpy(hi.t[0], "No questions yet"), strcpy(hi.s[0], "Hold BOOT and ask something");
-  hi_list.n = max(1, hi_n);
+  cl_resize(hi_list, max(1, hi_n), false);
 }
 
 // The whole answer: its time, the question (dim), the answer — lines in a scrolling list
@@ -316,6 +317,7 @@ static char hd_when[32];
 static OrioleList hd_list;
 static OrioleItem hd_head;
 #define hd_it hi.it
+#define hd_chrome hi.chrome
 
 static void hd_fill(const char *when, const char *q, const char *a);
 
@@ -374,15 +376,21 @@ static void hd_layout(const OrioleView &v) {
     it.on_black = true;
     oriole_view_commit(it, v);
   }
+  lc_layout(hd_chrome, hd_list, v);
+}
+
+static void hd_enter() {
+  oriole_list_reset(hd_list), lc_enter(hd_chrome);
 }
 
 static void hd_draw() {
   oriole_item_draw(hd_head);
   for (int i = 0; i < hd_n; i++) oriole_item_draw(hd_it[i]);
+  lc_draw(hd_chrome);
 }
-static const OrioleScreen HIST_DETAIL_SCREEN = {[] { oriole_list_reset(hd_list); },
-                                              [](float dt) { oriole_list_update(hd_list, dt); }, hd_layout, hd_draw,
-                                              false, ORIOLE_HOME_BOTH};
+static const OrioleScreen HIST_DETAIL_SCREEN = {hd_enter,
+                                              [](float dt) { oriole_list_update(hd_list, dt), lc_update(hd_chrome, hd_list, dt); },
+                                              hd_layout, hd_draw, false, ORIOLE_HOME_BOTH};
 
 static void hd_open_tap(int k) {
   if (k < hi_n) hd_open(k), oriole_nav_open(HIST_DETAIL_SCREEN);
@@ -475,13 +483,13 @@ static void nt_snapshot() {  // the apps: a card each, in the order of their new
     const char *s = !cfg.bt_on ? "Turn it on in Settings" : bt_state == BT_READY ? "New ones show up here" : BT_HOW;
     fit_text(ntx.t[0], 64, t24, t, 290), fit_text(ntx.s[0], 64, t20, s, 290);
     nt_rows[0].icon = nullptr, nt_rows[0].color = SE_VALUE;
-    nt_list.n = 1;
+    cl_resize(nt_list, 1, false);
     return;
   }
   CardRow &x = nt_rows[ntx_n];  // the last card: Clear all
   strlcpy(ntx.t[ntx_n], "Clear all", 64), strlcpy(ntx.s[ntx_n], "here and on the phone", 64);
   x.icon = "", x.color = NT_CLEAR_C;
-  nt_list.n = ntx_n + 1;
+  cl_resize(nt_list, ntx_n + 1, false);
 }
 
 static void nt_show(const Notif &e) {  // into the detail screen: "Messages, 21:32", the title, the message
@@ -511,12 +519,12 @@ static void na_snapshot() {  // the open app's notifications (from the same copy
   if (!nta_n) {
     strlcpy(ntx.at[0], "All cleared", 64), strlcpy(ntx.as[0], "Swipe right to go back", 64);
     na_rows[0].icon = nullptr, na_rows[0].color = SE_VALUE;
-    na_list.n = 1;
+    cl_resize(na_list, 1, false);
     return;
   }
   strlcpy(ntx.at[nta_n], "Clear", 64), strlcpy(ntx.as[nta_n], "here and on the phone", 64);
   na_rows[nta_n].icon = "", na_rows[nta_n].color = NT_CLEAR_C;
-  na_list.n = nta_n + 1;
+  cl_resize(na_list, nta_n + 1, false);
 }
 
 static void nt_clear_app(const char *app) {  // every notification of the app (all: nullptr)
@@ -532,7 +540,7 @@ static int nf_step;  // 0 — the apps, 1 — one app, 2 — a message
 static void na_tap(int k) {
   if (k < nta_n) {
     ntx.open = nt_at(ntx.copy, ntx.ring[k]), nt_show(ntx.open);
-    return oriole_list_reset(hd_list), (void)(nf_step = 2);
+    return hd_enter(), (void)(nf_step = 2);
   }
   if (nta_n) nt_clear_app(ntx.open_app), nf_step = 0;
 }
@@ -834,7 +842,7 @@ static void fc_fill() {
     else snprintf(fc_t[2 + i], sizeof(fc_t[0]), "%s", WEEKDAY[(today.tm_wday + i) % 7]);
     snprintf(fc_s[2 + i], sizeof(fc_s[0]), "%s · %d° / %d°", WX_WORD[d.wk_kind[i] & 3], d.wk_hi[i], d.wk_lo[i]);
   }
-  fc_list.n = 2 + max(1, (int)d.days);
+  cl_resize(fc_list, 2 + max(1, (int)d.days), false);
 }
 
 static const OrioleScreen FORECAST_SCREEN = {[] { fc_fill(), cl_enter(fc_list); }, [](float dt) { cl_update(fc_list, dt); },
@@ -893,7 +901,7 @@ static void ca_fill() {
     strcpy(ca_t[0], !set ? "No calendar yet" : cal_status < 0 ? "Could not read it" : cal_status ? "Nothing planned" : "Loading...");
     strcpy(ca_s[0], !set ? "Add its link in the web controller" : cal_status ? "in the next 7 days" : "with the weather update");
   }
-  ca_list.n = max(1, c.n);
+  cl_resize(ca_list, max(1, c.n), false);
 }
 
 static const OrioleScreen CALENDAR_SCREEN = {[] { ca_fill(), cl_enter(ca_list); },

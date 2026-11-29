@@ -58,6 +58,7 @@ struct CardList {
   const CardRow *rows;
   int n;
   OrioleList list;
+  ListChrome chrome;
   Press press[CL_MAX];
   int armed;
   float mid_head;
@@ -77,7 +78,7 @@ static void cl_build(CardList &c) {
   cl_mid_icon = oriole_text_mid(ic24, "");
 }
 
-static void cl_resize(CardList &c, int n) {  // update row count on a dynamic CardList, clearing removed items
+static void cl_resize(CardList &c, int n, bool reset = true) {  // update row count on a dynamic CardList, clearing removed items
   n = constrain(n, 0, CL_MAX);
   for (int k = n; k < c.n; k++) {
     c.bg[k].alpha = c.disc[k].alpha = c.icon[k].alpha = c.title[k].alpha = c.sub[k].alpha = 0;
@@ -86,10 +87,23 @@ static void cl_resize(CardList &c, int n) {  // update row count on a dynamic Ca
     for (auto &w : c.wifi[k]) w.alpha = 0, oriole_item_commit(w);
     for (auto &w : c.drawn[k]) w.alpha = 0, oriole_item_commit(w);
   }
+  const bool same = (c.n == n && c.list.n == n + 1);
+  const float prev_scroll = c.list.scroll;
   c.n = n;
-  cl_build(c);
-  oriole_list_reset(c.list);
-  c.armed = -1;
+  if (!same || reset) {
+    cl_build(c);
+    if (reset) {
+      oriole_list_reset(c.list);
+    } else {
+      const float mn = fminf(c.list.top, oriole_list_min(c.list));
+      c.list.scroll = c.list.last = constrain(prev_scroll, mn, c.list.top);
+      if (oriole_finger.owner == &c.list) c.list.g_start = c.list.scroll, c.list.g_ref = oriole_finger.y;
+      oriole_list_update(c.list, 0, false);
+    }
+    c.armed = -1;
+  } else {
+    c.mid_head = oriole_text_mid(t_title, c.head);
+  }
 }
 
 static void se_fit(char *dst, size_t cap, const OrioleFont &f, const char *src, float max_w) {
@@ -108,6 +122,7 @@ static void se_fit(char *dst, size_t cap, const OrioleFont &f, const char *src, 
 
 static void cl_enter(CardList &c) {  // from the top
   oriole_list_reset(c.list);
+  lc_enter(c.chrome);
   c.armed = -1;
   for (int i = 0; i < c.n; i++) oriole_spring_set(c.press[i].s, 0), c.press[i].going_down = false;
 }
@@ -127,6 +142,7 @@ static void cl_update(CardList &c, float dt) {
   }
   for (int i = 0; i < c.n; i++) press_update(c.press[i], i == c.armed && f.down, dt);
   if (!f.down) c.armed = -1;
+  lc_update(c.chrome, c.list, dt);
 }
 
 static void cl_layout(CardList &c, const OrioleView &v) {
@@ -170,6 +186,7 @@ static void cl_layout(CardList &c, const OrioleView &v) {
     oriole_view_commit(bg, v), oriole_view_commit(dc, v), oriole_view_commit(c.icon[k], v);
     oriole_view_commit(c.title[k], v), oriole_view_commit(c.sub[k], v);
   }
+  lc_layout(c.chrome, c.list, v);
 }
 
 static void cl_draw(CardList &c) {
@@ -180,6 +197,7 @@ static void cl_draw(CardList &c) {
     for (auto &w : c.wifi[k]) oriole_item_draw(w);
     for (auto &w : c.drawn[k]) oriole_item_draw(w);
   }
+  lc_draw(c.chrome);
 }
 
 static CardList &cl_new(const char *head, const CardRow *rows, int n) {  // in PSRAM (Oriole.ino: psram_new)

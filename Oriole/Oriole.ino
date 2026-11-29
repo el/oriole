@@ -104,18 +104,70 @@ static OrioleList menu;
 static Press m_press[N_ENTRIES];
 static int m_armed = -1, open_req = -1, cur;  // cur — currently opened item
 static volatile int cmd_open = -1;
-static float tt_k = 1;             // top time: 1 — in place, 0 — scrolled away (ScrollAway)
 static float ui_lock;              // lock state (display.h): 0..1 — top time fades over first half, then lock shows
 static int pw_bright = -1;         // Always On (power.h): panel brightness in AOD (-1 — display.h controls it)
 static bool pw_keep_lit;           // dimming into Always On or already in it: don't turn panel off at 0 brightness
-static OrioleSpring sc_pos;          // scroll indicator: position (catches up over 500 ms)
-static OrioleSpring sc_vis;          // and visibility: visible while scrolling, fades after 2 s idle (spring k=400)
-static uint32_t sc_idle_ms;
 static OrioleMask tt_mask;           // top time baked along the arc into a mask (once per minute)
 static float tt_x, tt_y, mid_head, mid_icon, mid_time;
 static char time_str[8] = "--:--";
 static int clock_h = -1, clock_m = -1;
-static OrioleItem m_head, m_time, m_sc[3];
+static OrioleItem m_head;
+
+// Reusable Wear OS scroll chrome: curved top time (ScrollAway) + right-side arc ScrollIndicator
+struct ListChrome {
+  float tt_k = 1;                // top time: 1 — in place, 0 — scrolled away (ScrollAway)
+  OrioleSpring sc_pos, sc_vis;   // scroll indicator: position + visibility (fades after 2 s idle)
+  uint32_t sc_idle_ms;
+  bool sc_seen;
+  OrioleItem time_it, sc[3];
+};
+static ListChrome m_chrome;
+
+static void lc_enter(struct ListChrome &c) {
+  c.tt_k = 1;
+  oriole_spring_set(c.sc_pos, 0), oriole_spring_set(c.sc_vis, 0);
+  c.sc_idle_ms = oriole_ms(), c.sc_seen = true;
+}
+
+static void lc_update(struct ListChrome &c, const OrioleList &l, float dt) {
+  // Top time scrolls away and shrinks over the first 36 dp of scroll (ScrollAway: 24 dp shift, down to 0.5)
+  c.tt_k = 1 - oriole_clamp01((l.top - l.scroll) / (36 * DP));
+  const bool scrollable = l.top - oriole_list_min(l) > 1;
+  c.sc_pos.target = oriole_list_progress(l);
+  oriole_spring_run(c.sc_pos, K_M3_DEFAULT, dt);
+  if (scrollable && (l.moving || oriole_finger.owner == &l)) c.sc_idle_ms = oriole_ms(), c.sc_seen = true;
+  c.sc_vis.target = scrollable && c.sc_seen && (oriole_ms() - c.sc_idle_ms < 2000);
+  oriole_spring_run(c.sc_vis, K_SC_VIS, dt);
+}
+
+static void lc_layout(struct ListChrome &c, const OrioleList &l, const OrioleView &v) {
+  // Curved time along top arc: shifts up 24 dp on scroll, shrinks and fades to 0.5, then disappears
+  // (mask baked once per minute; scaled from top center)
+  const float k = 0.5f + 0.5f * c.tt_k, top = tt_y - 24 * DP * (1 - c.tt_k), left = CX - (CX - tt_x) * k;
+  c.time_it.kind = HI_MASK, c.time_it.mask = &tt_mask, c.time_it.color = 0xC6C6C6, c.time_it.on_black = true;
+  c.time_it.on = &oriole_black;
+  c.time_it.x = left + tt_mask.w * k / 2, c.time_it.y = top + tt_mask.h * k / 2, c.time_it.scale = k;
+  c.time_it.alpha = c.tt_k > 0.02f && tt_mask.bits ? k * (1 - oriole_clamp01(ui_lock * 2)) : 0;
+  oriole_view_commit(c.time_it, v);
+  // Right-side scroll indicator (ScrollIndicator): 50 dp arc track, thumb 0.3..0.7 of length, 3 dp gaps,
+  // 6 dp stroke width, rounded caps
+  const float r = 233 - 2 * DP - 3 * DP, len = 50 * DP / r, gap = (6 + 3) * DP / r;
+  const float a0 = ORIOLE_PI / 2 - len / 2, size = len * constrain(oriole_list_visible(l), 0.3f, 0.7f);
+  const float t0 = a0 + (len - size) * oriole_clamp01(c.sc_pos.x), t1 = t0 + size;
+  const float a = c.sc_vis.x > 0.01f ? c.sc_vis.x : 0;
+  const float from[3] = {a0, t1 + gap, t0}, to[3] = {t0 - gap, a0 + len, t1};  // track before, track after, thumb
+  for (int i = 0; i < 3; i++) {
+    OrioleItem &it = c.sc[i];
+    it.kind = HI_ARC, it.x = CX, it.y = CX, it.r = r, it.w = 6 * DP, it.scale = 1, it.a0 = from[i], it.a1 = to[i];
+    it.color = i == 2 ? 0xC6C6C6 : 0x333333, it.on_black = true, it.alpha = from[i] < to[i] ? a : 0;
+    oriole_view_commit(it, v);
+  }
+}
+
+static void lc_draw(struct ListChrome &c) {
+  oriole_item_draw(c.time_it);
+  for (auto &it : c.sc) oriole_item_draw(it);
+}
 struct MenuDrawn {  // the cards' items, in PSRAM: internal RAM is for Wi-Fi and Bluetooth
   OrioleItem it[N_ENTRIES][12];
   OrioleItem bg[N_ENTRIES], disc[N_ENTRIES], icon[N_ENTRIES], title[N_ENTRIES], sub[N_ENTRIES];
@@ -184,8 +236,8 @@ static void drawn_icon(OrioleItem *it, const char *kind, float x, float y, float
 // Returned to the watch face (oriole_nav_face calls home's enter): next time the gallery starts from the top
 static void menu_enter() {
   oriole_list_reset(menu);
-  m_armed = -1, tt_k = 1;
-  oriole_spring_set(sc_pos, 0), oriole_spring_set(sc_vis, 0);
+  m_armed = -1;
+  lc_enter(m_chrome);
   for (auto &p : m_press) oriole_spring_set(p.s, 0), p.going_down = false;
 }
 
@@ -202,13 +254,7 @@ static void menu_update(float dt) {
   if (f.tap && m_armed >= 0) open_req = m_armed;
   for (int i = 0; i < N_ENTRIES; i++) press_update(m_press[i], i == m_armed && f.down, dt);
   if (!f.down) m_armed = -1;
-  // Top time scrolls away and shrinks over the first 36 dp of scroll (ScrollAway: 24 dp shift, down to 0.5)
-  tt_k = 1 - oriole_clamp01((menu.top - menu.scroll) / (36 * DP));
-  sc_pos.target = oriole_list_progress(menu);
-  oriole_spring_run(sc_pos, K_M3_DEFAULT, dt);
-  if (menu.moving || f.owner == &menu) sc_idle_ms = oriole_ms();
-  sc_vis.target = oriole_ms() - sc_idle_ms < 2000;
-  oriole_spring_run(sc_vis, K_SC_VIS, dt);
+  lc_update(m_chrome, menu, dt);
 }
 
 static void menu_layout(const OrioleView &v) {
@@ -241,25 +287,7 @@ static void menu_layout(const OrioleView &v) {
     oriole_view_commit(bg, v), oriole_view_commit(dc, v), oriole_view_commit(m_icon[k], v);
     oriole_view_commit(m_title[k], v), oriole_view_commit(m_sub[k], v);
   }
-  // Curved time along top arc: shifts up 24 dp on scroll, shrinks and fades to 0.5, then disappears
-  // (mask baked once per minute; scaled from top center)
-  const float k = 0.5f + 0.5f * tt_k, top = tt_y - 24 * DP * (1 - tt_k), left = CX - (CX - tt_x) * k;
-  m_time.kind = HI_MASK, m_time.mask = &tt_mask, m_time.color = 0xC6C6C6, m_time.on_black = true, m_time.on = &oriole_black;
-  m_time.x = left + tt_mask.w * k / 2, m_time.y = top + tt_mask.h * k / 2, m_time.scale = k;
-  m_time.alpha = tt_k > 0.02f && tt_mask.bits ? k * (1 - oriole_clamp01(ui_lock * 2)) : 0;
-  oriole_view_commit(m_time, v);
-  // Right-side scroll indicator (ScrollIndicator): 50 dp arc track, thumb 0.3..0.7 of length, 3 dp gaps,
-  // 6 dp stroke width, rounded caps
-  const float r = 233 - 2 * DP - 3 * DP, len = 50 * DP / r, gap = (6 + 3) * DP / r;
-  const float a0 = ORIOLE_PI / 2 - len / 2, size = len * constrain(oriole_list_visible(menu), 0.3f, 0.7f);
-  const float t0 = a0 + (len - size) * oriole_clamp01(sc_pos.x), t1 = t0 + size, a = sc_vis.x > 0.01f ? sc_vis.x : 0;
-  const float from[3] = {a0, t1 + gap, t0}, to[3] = {t0 - gap, a0 + len, t1};  // track before, track after, thumb
-  for (int i = 0; i < 3; i++) {
-    OrioleItem &it = m_sc[i];
-    it.kind = HI_ARC, it.x = CX, it.y = CX, it.r = r, it.w = 6 * DP, it.scale = 1, it.a0 = from[i], it.a1 = to[i];
-    it.color = i == 2 ? 0xC6C6C6 : 0x333333, it.on_black = true, it.alpha = from[i] < to[i] ? a : 0;
-    oriole_view_commit(it, v);
-  }
+  lc_layout(m_chrome, menu, v);
 }
 
 static void menu_draw() {
@@ -269,8 +297,7 @@ static void menu_draw() {
     oriole_item_draw(m_title[k]), oriole_item_draw(m_sub[k]);
     for (auto &it : m_drawn.it[k]) oriole_item_draw(it);
   }
-  oriole_item_draw(m_time);
-  for (auto &it : m_sc) oriole_item_draw(it);
+  lc_draw(m_chrome);
 }
 
 // Top time: when the minute changes, re-bake along the arc

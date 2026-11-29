@@ -258,11 +258,12 @@ struct WifiNet {
 struct WifiStore {
   WifiNet net[WIFI_MAX];
   int n;
+  char last_ssid[33];
   char raw[WIFI_MAX * 100 + 4];  // serialization scratch in PSRAM
 };
 static WifiStore &wifi_store = psram_new<WifiStore>();
 static volatile uint32_t wifi_list_ver;
-static volatile bool wifi_list_dirty;
+static volatile bool wifi_list_dirty, wifi_last_dirty;
 static volatile uint32_t wifi_list_dirty_at;
 
 static void wifi_list_mirror_locked() {  // caller holds CfgLock
@@ -336,7 +337,27 @@ static void wifi_list_load() {  // called once in cfg_load() before tasks start
       strlcpy(w.pass, P[i], sizeof(w.pass));
     }
   }
+  if (cfg_prefs.isKey("wifi_last")) cfg_prefs.getString("wifi_last", wifi_store.last_ssid, sizeof(wifi_store.last_ssid));
+  else wifi_store.last_ssid[0] = 0;
   wifi_list_ver++;
+}
+
+static void wifi_last_get(char *out, size_t cap) {
+  CfgLock l;
+  strlcpy(out, wifi_store.last_ssid, cap);
+}
+
+static void wifi_last_set(const char *ssid) {
+  if (!ssid || !*ssid) return;
+  bool changed = false;
+  {
+    CfgLock l;
+    if (strcmp(wifi_store.last_ssid, ssid)) {
+      strlcpy(wifi_store.last_ssid, ssid, sizeof(wifi_store.last_ssid));
+      changed = true;
+    }
+  }
+  if (changed) wifi_last_dirty = true;
 }
 
 static void wifi_list_sync_from_legacy() {  // USB `set wifi_*` -> update dynamic list
@@ -387,9 +408,11 @@ static void wifi_list_upsert(const char *ssid, const char *pass) {
     }
     strlcpy(wifi_store.net[idx].ssid, ssid, sizeof(wifi_store.net[idx].ssid));
     strlcpy(wifi_store.net[idx].pass, pass ? pass : "", sizeof(wifi_store.net[idx].pass));
+    strlcpy(wifi_store.last_ssid, ssid, sizeof(wifi_store.last_ssid));
     wifi_list_mirror_locked();
     wifi_list_ver++;
   }
+  wifi_last_dirty = true;
   wifi_list_dirty = true, wifi_list_dirty_at = millis();
 }
 
@@ -400,9 +423,11 @@ static void wifi_list_update(int idx, const char *ssid, const char *pass) {
     if (idx < 0 || idx >= wifi_store.n) return;
     strlcpy(wifi_store.net[idx].ssid, ssid, sizeof(wifi_store.net[idx].ssid));
     strlcpy(wifi_store.net[idx].pass, pass ? pass : "", sizeof(wifi_store.net[idx].pass));
+    strlcpy(wifi_store.last_ssid, ssid, sizeof(wifi_store.last_ssid));
     wifi_list_mirror_locked();
     wifi_list_ver++;
   }
+  wifi_last_dirty = true;
   wifi_list_dirty = true, wifi_list_dirty_at = millis();
 }
 
@@ -548,6 +573,12 @@ static void cfg_ui_set_str(const char *name, const char *v) {  // CF_STR (not se
 }
 
 static void cfg_ui_poll(bool now = false) {  // from loop(); now — at once (before a restart)
+  if (wifi_last_dirty) {
+    wifi_last_dirty = false;
+    char s[33];
+    wifi_last_get(s, sizeof(s));
+    cfg_prefs.putString("wifi_last", s);
+  }
   if (wifi_list_dirty && (now || millis() - wifi_list_dirty_at >= 600)) {
     wifi_list_dirty = false;
     wifi_list_save_nvs();

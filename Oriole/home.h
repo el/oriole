@@ -264,7 +264,7 @@ static void hu_snapshot() {
     if (!c.n) strlcpy(hu.name[0], set ? "No entities" : "Not set up", 48);
     fit_text(hu.sub[0], 36, t20, c.error[0] ? c.error : set ? "Check the list in the controller" : "In the web controller", 290);
   }
-  ha_list.n = max(1, c.n);
+  cl_resize(ha_list, max(1, c.n), false);
 }
 
 // ---------- Light dimmer / Climate thermostat detail screen ----------

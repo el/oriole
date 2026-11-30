@@ -561,6 +561,10 @@ static void nf_update(float dt) {
     return nf_step ? (void)nf_step-- : oriole_nav_back();
   if (nt_ver != ntx_seen || bt_state != ntx_bt) nt_snapshot();
   if (nf_step == 1 && ntx_seen != nta_seen) na_snapshot();
+  const OrioleList &al = nf_step == 0 ? nt_list.list : nf_step == 1 ? na_list.list : hd_list;
+  const bool at_end = al.scroll <= fminf(al.top, oriole_list_min(al)) + 2.0f;
+  if (f.drag_start && !f.horiz && f.y < f.y0 && f.y0 > ORIOLE_H - 110 && at_end && oriole_finger_claim(&nf_step))
+    return oriole_nav_back();
   if (nf_step == 0) cl_update(nt_list, dt);
   else if (nf_step == 1) cl_update(na_list, dt);
   else HIST_DETAIL_SCREEN.update(dt);

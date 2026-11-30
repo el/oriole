@@ -150,6 +150,13 @@ bool oriole_finger_blocked() {
 void oriole_finger_update() {
   OrioleFinger &f = oriole_finger;
   float x, y, vx, vy;
+  // Palm cover cancels any in-progress touch immediately without firing tap/released
+  if (oriole_palm_active()) {
+    swallow = true, raw_was = false;
+    f.down = f.pressed = f.released = f.tap = f.dragging = f.drag_start = false;
+    f.owner = nullptr;
+    return;
+  }
   // Display off or touch disabled (locked) ignores finger input; flag touch attempts while disabled
   const bool raw = finger_now(&x, &y, &vx, &vy);
   if (!raw) swallow = false;

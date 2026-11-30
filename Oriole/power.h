@@ -31,6 +31,7 @@ static int64_t pw_active_us;   // the last touch or motion
 static int64_t pw_aod_since_us;
 static uint32_t pw_motion;
 static bool pw_held;           // oriole_stay_awake held for the assistant
+static bool pw_palm_fade;      // fade triggered by palm cover: ignore wrist motion jiggle during fade
 static volatile bool pw_cmd_sleep, pw_cmd_wake;
 static bool pw_woke_boot, pw_boot_cmd;  // assistant.h: woke via BOOT (don't treat release as home click) / serial `boot` click
 
@@ -97,7 +98,7 @@ static void pw_wake(uint8_t w) {  // the screen where it was, at full brightness
   bt_set_night_pause(false);
   oriole_sleep_wake_sources(true, true);
   face_still(false);
-  if (!oriole_display_is_on()) oriole_display_on(true);
+  if (!oriole_display_is_on()) oriole_display_on(true), dp_sent = -1;
   oriole_spring_set(dp_power, 1);
   oriole_damage_all();
   wx_on_wake();  // run deferred Weather/Calendar sync if stale
@@ -121,11 +122,17 @@ static void power_tick(float dt) {
   const bool boot_ev = oriole_boot_click();
   if (boot_ev && digitalRead(0) != LOW && pw_mode == PW_ACTIVE) pw_boot_cmd = true;  // serial `boot` command
   const bool boot = boot_ev || (digitalRead(0) == LOW && pw_mode == PW_FADING);  // BOOT cancels a fade
+  const bool palm = oriole_palm_event();
   switch (pw_mode) {
     case PW_ACTIVE: {
-      pw_active_flag = true;
+      pw_active_flag = true, pw_palm_fade = false;
       const int idle_s = cfg.idle_s;
-      if (pw_cmd_sleep || (idle_s && now - pw_active_us > idle_s * 1000000ll)) {
+      if (palm || pw_cmd_sleep || (idle_s && now - pw_active_us > idle_s * 1000000ll)) {
+        if (palm) {
+          if (pwr_menu_on) pwr_menu_on = false;
+          pw_palm_fade = true;
+          LOG("power: palm -> %s\n", (!face_night_window() && cfg.aod_mode != AOD_OFF) ? "AOD" : "dark");
+        }
         fc_night_on = face_night_window();
         pw_fade(!fc_night_on && cfg.aod_mode != AOD_OFF);
       }
@@ -133,9 +140,12 @@ static void power_tick(float dt) {
     }
     case PW_FADING:
       // Touched, BOOT, picked up, or Power Menu opened while fading out — the screen stays
-      if (f.down || boot || busy || moved || pwr_menu_on) {
-        pw_mode = PW_ACTIVE, pw_active_flag = true, pw_keep_lit = false, dp_power.target = 1, pw_active_us = now;
+      // (during a palm-triggered fade, ignore accelerometer motion so covering the watch on your wrist doesn't cancel it)
+      if (f.down || boot || busy || (moved && !pw_palm_fade) || pwr_menu_on) {
+        pw_mode = PW_ACTIVE, pw_active_flag = true, pw_keep_lit = false, pw_palm_fade = false;
+        dp_power.target = 1, pw_active_us = now;
       } else if (dp_power.x < 0.01f) {
+        pw_palm_fade = false;
         fc_night_on = face_night_window();
         if (pw_to_aod && !fc_night_on && cfg.aod_mode != AOD_OFF) {
           pw_mode = PW_AOD, pw_active_flag = false, pw_k = 0, pw_bright = 0, pw_aod_since_us = now;
@@ -175,7 +185,7 @@ static void power_tick(float dt) {
           pw_mode = PW_AOD, pw_active_flag = false, pw_k = 0, pw_bright = 0, pw_keep_lit = true, pw_aod_since_us = now;
           oriole_display_idle(true);
           oriole_sleep_wake_sources(!dp_locked, true);
-          if (!oriole_display_is_on()) oriole_display_on(true);
+          if (!oriole_display_is_on()) oriole_display_on(true), dp_sent = -1;
           face_still(true);
           oriole_damage_all();
         } else {

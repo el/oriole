@@ -93,6 +93,18 @@ static void IRAM_ATTR tp_isr(void *) {
 static int16_t down_x, down_y, last_x, last_y;
 static uint16_t reports;
 
+// CST9217 hardware palm-cover detection (byte 4 bit 7 = 0x80): suppresses touch and fires oriole_palm_event() once
+static volatile bool palm_down, palm_ev;
+static volatile uint32_t palm_cool_until;
+
+bool oriole_palm_event() {
+  return __atomic_exchange_n(&palm_ev, false, __ATOMIC_RELAXED);
+}
+
+bool oriole_palm_active() {
+  return palm_down || (palm_cool_until && (int32_t)(millis() - palm_cool_until) < 0);
+}
+
 static void release(const char *why) {
   portENTER_CRITICAL(&hist_mux);
   hist_n = 0;
@@ -127,9 +139,10 @@ static void touch_task(void *) {
     pmu_poll();
     battery_poll();
     ht_bus_unlock();
-    const uint32_t wait_ms = hist_n ? 60u : touch_idle ? 250u : 100u;
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms))) {  // 60 ms with no reports — finger lifted
+    const uint32_t wait_ms = (hist_n || palm_down) ? 60u : touch_idle ? 250u : 100u;
+    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms))) {  // 60 ms with no reports — finger/palm lifted
       if (hist_n) release("timeout");
+      if (palm_down) palm_down = false, palm_cool_until = millis() + 200;
       continue;
     }
     const uint32_t t = irq_us;
@@ -141,8 +154,26 @@ static void touch_task(void *) {
     ht_bus_unlock();
     if (!ok) continue;
     if (b[6] != 0xAB) continue;
+    const bool palm = (b[4] & 0x80) != 0;
     const int n = b[5] & 0x7F;
-    if (!n || (b[0] & 0x0F) != 6) {
+    const bool active = n > 0 && (b[0] & 0x0F) == 6;
+    if (palm) {
+      if (!palm_down) {
+        palm_down = true;
+        __atomic_store_n(&palm_ev, true, __ATOMIC_RELAXED);
+        LOG("touch: palm cover\n");
+      }
+      palm_cool_until = millis() + 250;
+      if (hist_n) release("palm");
+      continue;
+    }
+    if (palm_down || (palm_cool_until && (int32_t)(millis() - palm_cool_until) < 0)) {
+      if (!active) palm_down = false;
+      else palm_cool_until = millis() + 200;  // trailing contact while lifting palm: keep suppressing
+      continue;
+    }
+    palm_cool_until = 0;
+    if (!active) {
       release("lift");
       continue;
     }
@@ -239,6 +270,10 @@ bool ht_begin() {
   oriole_command("pwr", [](const char *a) {  // pwr / pwr long — same as pressing the PWR button
     __atomic_fetch_or(&pwr_ev, strstr(a, "long") ? ORIOLE_PWR_LONG : ORIOLE_PWR_CLICK, __ATOMIC_RELAXED);
     oriole_wake_notify();
+  });
+  oriole_command("palm", [](const char *) {
+    palm_cool_until = millis() + 250;
+    __atomic_store_n(&palm_ev, true, __ATOMIC_RELAXED);
   });
 
   xTaskCreatePinnedToCore(touch_task, "oriole_touch", 3072, nullptr, 12, &task, 0);

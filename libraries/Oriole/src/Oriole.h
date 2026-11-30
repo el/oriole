@@ -56,6 +56,8 @@ bool oriole_boot_click();  // BOOT button (GPIO0) pressed this frame, once per p
 // Serial commands `pwr` and `pwr long` trigger the same. Requires touch (cfg.touch): PMIC shares its bus
 enum : uint8_t { ORIOLE_PWR_CLICK = 1, ORIOLE_PWR_LONG = 2 };
 uint8_t oriole_pwr_event();
+bool oriole_palm_event();   // CST9217 hardware palm-cover detected since last call (serial command `palm` does the same)
+bool oriole_palm_active();  // true while palm is covering the screen (or during brief post-lift debounce)
 // Battery — from the same PMIC, updated every 2 s (callable from any task; serial command `battery` logs it)
 struct OrioleBattery {
   bool ok;          // PMIC responded (ok = false — no data yet)

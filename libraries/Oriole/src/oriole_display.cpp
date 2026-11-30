@@ -29,6 +29,7 @@
 #define MAX_BUFS 4
 
 static spi_device_handle_t dev_init, dev_fast;
+static DRAM_ATTR uint32_t clock_init, clock_fast;  // GPSPI2.clock register values: 40 MHz (panel spec) and fast pixel bus
 
 struct Shape {  // SPI registers for one transfer kind, as configured by the driver
   uint32_t ctrl, user, user1, user2, misc;
@@ -95,6 +96,14 @@ static void IRAM_ATTR own_cmd(uint8_t cmd, uint32_t data, int n) {
   }
   go();
   finish();
+}
+
+// Control command at CO5300 spec clock (40 MHz) with CS-high guard time (bus must be idle)
+static void own_cmd_slow(uint8_t cmd, uint32_t data, int n) {
+  if (clock_init) GPSPI2.clock.val = clock_init;
+  own_cmd(cmd, data, n);
+  esp_rom_delay_us(15);
+  if (clock_fast) GPSPI2.clock.val = clock_fast, spi_ll_apply_config(&GPSPI2);
 }
 
 static void IRAM_ATTR own_px(const uint16_t *buf, int bytes) {  // pixels via DMA, fire-and-forget
@@ -240,38 +249,51 @@ bool hd_panel_is_on() {
 
 void hd_set_brightness(uint8_t level) {  // bus is idle (between frames)
   cur_bright = level;
-  if (panel_on) own_cmd(0x51, level, 1);
+  if (panel_on) own_cmd_slow(0x51, level, 1);
 }
 
 void hd_restore_brightness() {
-  if (panel_on) own_cmd(0x51, cur_bright, 1);
+  if (panel_on) own_cmd_slow(0x51, cur_bright, 1);
 }
 
 void hd_set_idle(bool on) {  // CO5300 Idle Mode: 0x39 (8 colors, lower refresh rate) / 0x38 (normal mode)
   if (panel_idle == on) return;
   panel_idle = on;
-  if (panel_on) own_cmd(on ? 0x39 : 0x38, 0, 0);
+  if (panel_on) own_cmd_slow(on ? 0x39 : 0x38, 0, 0);
 }
 
-void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: 0x11 + 120 ms + 0x29 (wakes at 0 brightness)
+void hd_set_power(bool on) {  // false: 0x28 + 0x10 (Sleep-In); true: hardware RST + full 40 MHz init + 0x29
   if (panel_on == on) return;
   if (!on) {
     panel_on = false;
     hd_te_enable(false);
-    if (panel_idle) own_cmd(0x38, 0, 0), panel_idle = false;
-    own_cmd(0x28, 0, 0);  // Display Off
-    own_cmd(0x34, 0, 0);  // TE Off
-    own_cmd(0x10, 0, 0);  // Sleep In: powers down panel converters and oscillator
+    if (panel_idle) own_cmd_slow(0x38, 0, 0), panel_idle = false;
+    own_cmd_slow(0x28, 0, 0);  // Display Off
+    own_cmd_slow(0x34, 0, 0);  // TE Off
+    own_cmd_slow(0x10, 0, 0);  // Sleep In: powers down panel converters and oscillator
     vTaskDelay(pdMS_TO_TICKS(5));
   } else {
-    own_cmd(0x11, 0, 0);  // Sleep Out
+    // Hardware reset + full 40 MHz CO5300 init sequence (identical to hd_begin: recovers reliably even after hours off)
+    gpio_set_level((gpio_num_t)ORIOLE_PIN_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level((gpio_num_t)ORIOLE_PIN_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(60));
+    own_cmd_slow(0x11, 0, 0);     // Sleep Out
     vTaskDelay(pdMS_TO_TICKS(120));
-    own_cmd(0x53, 0x20, 1);  // re-enable 0x51 brightness control after Sleep-In
-    own_cmd(panel_idle ? 0x39 : 0x38, 0, 0);
-    own_cmd(0x51, 0, 1);     // keep black until the fresh wake frame is in GRAM (no stale AOD flash)
-    own_cmd(0x35, 0x00, 1);  // TE On
-    own_cmd(0x29, 0, 0);     // Display On
-    vTaskDelay(pdMS_TO_TICKS(5));
+    own_cmd_slow(0xFE, 0x00, 1);
+    own_cmd_slow(0xC4, 0x80, 1);  // SPI mode control
+    own_cmd_slow(0x3A, 0x55, 1);  // 16 bits per pixel
+    own_cmd_slow(0x53, 0x20, 1);  // brightness controlled by 0x51
+    own_cmd_slow(0x63, 0xFF, 1);  // HBM brightness
+    own_cmd_slow(0x36, 0x00, 1);  // MADCTL: no rotation, RGB
+    own_cmd_slow(0x20, 0, 0);     // inversion off
+    own_cmd_slow(panel_idle ? 0x39 : 0x38, 0, 0);
+    own_cmd_slow(0x58, 0x00, 1);  // disable contrast enhancement
+    own_cmd_slow(0x51, 0x00, 1);  // keep black until the fresh wake frame is in GRAM (no stale/noise flash)
+    own_cmd_slow(0x35, 0x00, 1);  // TE On
+    own_cmd_slow(0x29, 0, 0);     // Display On
+    vTaskDelay(pdMS_TO_TICKS(10));
+    last_x = -1;
     panel_on = true;
     hd_te_enable(true);
   }
@@ -391,6 +413,8 @@ static void idf_tx(spi_device_handle_t d, uint8_t cmd, const void *data, int byt
   }
   t.length = bytes * 8;
   spi_device_polling_start(d, &t, portMAX_DELAY);
+  if (d == dev_init) clock_init = GPSPI2.clock.val;
+  else if (d == dev_fast) clock_fast = GPSPI2.clock.val;
   if (shape >= 0) {
     spi_dev_t *hw = &GPSPI2;
     shapes[shape] = {hw->ctrl.val, hw->user.val, hw->user1.val, hw->user2.val, hw->misc.val};
@@ -482,10 +506,10 @@ bool hd_begin(uint32_t hz, int buffers, uint8_t brightness) {
   spi_device_acquire_bus(dev_fast, portMAX_DELAY);  // own the bus permanently: driver won't touch it again
 
   cur_bright = brightness, panel_on = true, panel_idle = false;
-  own_cmd(0x29, 0, 0);           // Display On — already black
-  own_cmd(0x51, brightness, 1);  // brightness
-  own_cmd(0x58, 0x00, 1);        // disable contrast enhancement
-  own_cmd(0x35, 0x00, 1);        // TE: line goes high during blanking between scans
+  own_cmd_slow(0x29, 0, 0);           // Display On — already black
+  own_cmd_slow(0x51, brightness, 1);  // brightness
+  own_cmd_slow(0x58, 0x00, 1);        // disable contrast enhancement
+  own_cmd_slow(0x35, 0x00, 1);        // TE: line goes high during blanking between scans
 
   gpio_config_t te = {};
   te.pin_bit_mask = 1ull << ORIOLE_PIN_TE;
